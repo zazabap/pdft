@@ -241,6 +241,10 @@ def _visit(
     them for the price of the one that is used, at every gate, and it holds
     the state after every gate.
 
+    The sweep is QFactor's (Kukliansky, Younis, Cincio and Iancu, 2023,
+    arXiv:2306.08152, Algorithm 1), there with a target unitary in place of
+    ``M`` and the adjoint of a gate in place of its inverse.
+
     ``W`` is made afresh from ``m`` at each pass, in the precision of ``m``,
     so rounding does not build up from pass to pass.
     """
