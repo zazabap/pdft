@@ -10,8 +10,8 @@ image becomes sparse in the basis, or the phases alone, as free numbers,
 through a solver that fills an image in from a fraction of its pixels. It is a
 faithful Python port of
 [ParametricDFT.jl](https://github.com/nzy1997/ParametricDFT.jl), with results
-checked against committed Julia goldens, and the reference implementation of
-[two papers](paper.md).
+checked against committed Julia goldens, and the code behind
+[three papers](paper.md).
 
 ::::{grid} 1 1 3 3
 :gutter: 3
@@ -36,8 +36,8 @@ image from a tenth of its pixels, with their figures rendered at build time.
 :link: paper
 :link-type: doc
 
-The two arXiv papers this package accompanies, and which example
-demonstrates each.
+The three arXiv papers this package accompanies, and the parts of the
+package behind each.
 :::
 ::::
 
@@ -47,9 +47,6 @@ demonstrates each.
 :start-after: "## Installation"
 :end-before: "## Quick start"
 ```
-
-Optional extras: `pdft[plot]` adds matplotlib for the plotting helpers in
-{mod}`pdft.viz`, and `pdft[gpu]` installs a CUDA 12 build of JAX.
 
 ```{note}
 Importing `pdft` turns on JAX's 64-bit mode for the whole process. Julia
@@ -63,6 +60,9 @@ any JAX arrays.
 :start-after: "## Quick start"
 :end-before: "Runnable demos"
 ```
+
+The [user guide](guide.md) covers the other training methods, colour images,
+performance and coherence.
 
 ## What's in the package
 
@@ -81,6 +81,7 @@ any JAX arrays.
 ```{toctree}
 :hidden:
 
+guide
 api/index
 auto_examples/index
 paper

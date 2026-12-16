@@ -1,6 +1,6 @@
 # Papers
 
-`pdft` is the reference implementation of two papers.
+`pdft` is the code behind three papers.
 
 > Shiwen An, Zhongyi Ni, Huanhai Zhou, Jin-Guo Liu.
 > **Fast Trainable Multilinear Bases for Image Compression.**
@@ -27,6 +27,15 @@ BibTeX entry. With pdft 0.3.0, the paper's Table 1 on DIV2K reproduces to
 0.01 dB: 20.72 dB for the DFT, 22.63 dB for the phase-only circuit and
 22.75 dB for the four-phase circuit, against 20.72, 22.62 and 22.74 in the
 paper.
+
+> Shiwen An, Konstantinos Slavakis.
+> **Unfreezing Fast Transforms: Trainable Quantum Circuits for Tensor Completion.**
+> arXiv:2612.23515 (2026).
+> [arxiv.org/abs/2612.23515](https://arxiv.org/abs/2612.23515)
+
+The gates of Fourier and DCT-IV circuits, trained as sparsifying transforms for
+completing four-way brain scans. The alternating minimization with closed-form
+gate updates is {func}`~pdft.training.train_basis_exact`.
 
 ## Background reading
 
