@@ -29,13 +29,13 @@ gates connect (the two registers of ``QFTBasis``, ``RichBasis`` and
 ``RealRichBasis``; one block per mode of a multi-mode circuit). A block's part
 of the objective is then ``Re tr(M^H U_b)`` with ``M = sum_i C_i Z_i^H`` over
 the block's axes, ``Z_i`` the image transformed by every other block (the
-basis's own transform, the block's gates set to the identity), and each
-environment inside the block is a small computation: the derivative of
-``Re tr(M^H U_b)`` by the gate, ``U_b`` the block's gates applied to the
-identity by the package's applier.
+basis's own transform, the block's gates set to the identity). Inside the
+block the environments are read off one matrix of ``M``'s size, carried from
+gate to gate (``_visit``), so a pass over the gates takes time linear in
+their number, and memory that does not grow with it.
 
 What is the size of an image (the transforms, the codes, each image's part
-of ``M``, a block's unitary and its gradient) is computed in the trainer's
+of ``M``, the matrix carried over a block's gates) is computed in the trainer's
 working precision, ``"double"`` or ``"single"``, whatever the basis's own
 transforms would cast to (CLAUDE.md 13). ``M`` is summed over the images in
 double precision, and each update is computed in double precision from its
@@ -174,36 +174,106 @@ def _block_program(program: Program, qubits: tuple[int, ...], steps: list[int]) 
     return Program(len(qubits), 0, sub, tuple(range(len(steps))))
 
 
-def _block_matrix(code: CircuitCode, tensors: Sequence[Array], dtype) -> Array:
-    """The block's unitary, ``(2**w, 2**w)``, in ``dtype``: column ``j`` its circuit applied to the ``j``-th basis vector.
+def _conjugate_inverse(kind: str, tensor: Array) -> np.ndarray:
+    """``G^-H`` as a tensor of the gate's kind, in double precision: ``G`` itself for a unitary gate, to rounding.
 
-    ``code`` is the block's own circuit with the basis's arithmetic.
+    The inverse and not ``G``, so that a gate that is unitary only to single
+    precision, or a frozen one that is not unitary at all, is undone exactly.
     """
-    eye = jnp.eye(2**code.program.m, dtype=dtype)[:, :, None]
+    t = np.asarray(tensor, np.complex128)
+    d = int(np.sqrt(t.size))
+    try:
+        if kind == "CP":  # compact: the diagonal of the gate
+            if not t.all():
+                raise np.linalg.LinAlgError
+            return 1 / np.conj(t)
+        return np.linalg.inv(t.reshape(d, d)).conj().T.reshape(t.shape)
+    except np.linalg.LinAlgError:
+        raise ValueError(f"a {kind} gate's tensor is singular: {t.tolist()}") from None
+
+
+@jax.jit
+def _partial_trace(w: Array, rows: Array) -> Array:
+    """``sum_r w[(a, r), (b, r)]`` in double precision, ``rows[a, r]`` the row of ``(a, r)``; the rows index the columns too."""
+    return jnp.sum(w[rows[:, None, :], rows[None, :, :]].astype(jnp.complex128), axis=-1)
+
+
+def _environment(w: Array, kind: str, qubits: tuple[int, ...], undo: np.ndarray) -> np.ndarray:
+    """The environment of a gate from ``_visit``'s ``W`` as it stands before the gate, ``undo`` the gate's ``G^-H``."""
+    width = int(w.shape[0]).bit_length() - 1
+    axes = [_axis_of_qubit(q, width, 0) for q in qubits]
+    d = 2 ** len(axes)
+    rows = np.arange(2**width).reshape((2,) * width)
+    rows = np.moveaxis(rows, axes, range(len(axes))).reshape(d, -1)
+    traced = np.asarray(_partial_trace(w, rows))
+    if kind == "CP":
+        return undo * np.diag(traced).reshape(2, 2)
+    if kind == "CRY":  # the block acts where the control is 1
+        traced = traced.reshape(2, 2, 2, 2)[1, :, 1, :]
+        d = 2
+    return (undo.reshape(d, d) @ traced).reshape(undo.shape)
+
+
+def _visit(
+    block: Sequence[Array],
+    m: Array,
+    *,
+    code: CircuitCode,
+    trainable: Sequence[int],
+    update: Callable[[int, Array, np.ndarray], Array],
+) -> list[Array]:
+    """One pass over a block's gates in the order they act, each update seen by the next.
+
+    ``update(j, tensor, environment)`` gives gate ``j``'s new tensor. With
+    ``G_1 .. G_S`` the gates, gate ``j``'s part of ``Re tr(M^H U_b)`` is
+    ``Re tr(L^H G_j R)``: ``R = G_(j-1) .. G_1`` the gates before it, already
+    updated, and ``L = G_(j+1)^H .. G_S^H M``, ``M`` with the gates after it
+    undone. Its environment is ``L R^H`` traced over the qubits the gate does
+    not touch. So one matrix holds all that a pass needs,
+
+        W = G_j^H .. G_S^H M R^H,
+
+    ``U_b^H M`` at the first gate: the environment is ``G_j^-H`` times the
+    partial trace of ``W``, and ``G_j^-H W G_j'^H``, ``G_j'`` the updated
+    gate, is ``W`` at the next. Both are the package's one applier on ``W`` as
+    an image, whose rows and columns are the block's qubits (CLAUDE.md 10). A
+    gradient of ``Re tr(M^H U_b)`` gives the same environments, but all of
+    them for the price of the one that is used, at every gate, and it holds
+    the state after every gate.
+
+    ``W`` is made afresh from ``m`` at each pass, in the precision of ``m``,
+    so rounding does not build up from pass to pass.
+    """
+    program = code.program
+    width, steps = program.m, program.steps
     # every option of the code but the circuit and its direction (CLAUDE.md 10)
     arithmetic = {
         f.name: getattr(code, f.name)
         for f in dataclasses.fields(code)
         if f.name not in ("program", "inverse")
     }
-    return apply_program(code.program, tensors, eye, **arithmetic)[:, :, 0].T
 
+    def apply(steps, tensors, w, **direction):
+        square = Program(width, width, tuple(steps), tuple(range(len(tensors))))
+        return apply_program(square, tensors, w, **direction, **arithmetic)
 
-def _block_objective(tensors: Sequence[Array], m: Array, *, code: CircuitCode) -> Array:
-    """``Re tr(M^H U_b)``, a block's part of ``Re sum_i <C_i, U x_i>``; its gradient by a gate is that gate's environment.
-
-    ``U_b`` is computed in the precision of ``m``. The real part is taken
-    behind ``optimization_barrier``, as CLAUDE.md 14 asks of any jitted real
-    part of a circuit's output: under JAX 0.11.2 XLA carried ``complete``'s
-    back through the complex gates, and compiling took exponentially long in
-    their depth.
-    """
-    u = _block_matrix(code, tensors, m.dtype)
-    return jnp.real(jax.lax.optimization_barrier(jnp.sum(jnp.conj(m) * u)))
-
-
-# Compiled once per block circuit, shape and precision, not once per call.
-_block_gradient = jax.jit(jax.grad(_block_objective), static_argnames="code")
+    block = list(block)
+    w = apply(steps, [jnp.conj(t) for t in block], m, inverse=True)
+    passed = []  # the gates visited since W was last moved: (kind, qubits, G^-H, G')
+    for j in range(max(trainable) + 1):
+        kind, qubits = steps[j]
+        undo = _conjugate_inverse(kind, block[j])
+        if j in trainable:
+            if passed:
+                rows = [(kind, qubits) for kind, qubits, _, _ in passed]
+                columns = [(kind, tuple(q + width for q in qubits)) for kind, qubits in rows]
+                left = [jnp.asarray(g) for _, _, g, _ in passed]
+                right = [jnp.conj(g) for _, _, _, g in passed]
+                w = apply(rows + columns, left + right, w)
+                passed = []
+            block[j] = update(j, block[j], _environment(w, kind, qubits, undo))
+        passed.append((kind, qubits, undo, block[j]))
+    return block
 
 
 def _polar(e: np.ndarray, current: np.ndarray, tol: float, scale: float) -> np.ndarray:
@@ -268,9 +338,9 @@ def block_correlation(
 
     ``Z_i`` is ``x_i`` under the basis with the block's gates (``steps``,
     indices into ``basis.program.steps``) set to the identity, so that part is
-    ``Re tr(M^H U_b)`` with ``U_b`` the block's unitary in the order of
-    ``_block_matrix``: rows and columns run over the block's axes as the
-    image lays them out, the lowest axis most significant.
+    ``Re tr(M^H U_b)`` with ``U_b`` the block's unitary: rows and columns run
+    over the block's axes as the image lays them out, the lowest axis most
+    significant.
 
     ``Z_i`` and each image's product are computed in the codes' precision;
     their sum, ``M``, is complex128.
@@ -339,7 +409,7 @@ def train_basis_exact(
     precision
         ``"double"`` or ``"single"``: the precision of everything the size of
         an image (the images, the transforms, the codes, each image's part of
-        ``M``, each block's unitary and its gradient) for every basis and
+        ``M``, the matrix carried over a block's gates) for every basis and
         whatever the tensors' precision, including the bases whose
         ``forward_transform`` casts to double (CLAUDE.md 13). ``"single"``
         halves the memory these take. ``M`` is summed in double precision and
@@ -366,8 +436,8 @@ def train_basis_exact(
         If a gate couples the two registers (``separable_blocks``), the
         dataset or ``k`` is empty, an image is not ``(2**m, 2**n)`` or not
         finite, a budget, ``sweeps`` or ``passes`` is below 1, a frozen index
-        is not one of the basis's tensors, or ``precision`` is neither
-        ``"double"`` nor ``"single"``.
+        is not one of the basis's tensors, ``precision`` is neither
+        ``"double"`` nor ``"single"``, or a gate's tensor is singular.
     TypeError
         For a basis with no circuit of its own (a ``BlockedBasis``), or a
         budget, ``sweeps`` or ``passes`` that is not an integer.
@@ -437,16 +507,15 @@ def train_basis_exact(
             m = block_correlation(basis, steps, images, [codes for codes, _ in coded])
             # every environment of the block is a contraction of M: what is zero is zero next to it
             scale = float(jnp.linalg.norm(m))
-            m = m.astype(dtype)  # summed in double; the block's unitary can be as large as an image
+            m = m.astype(dtype)  # summed in double; it can be as large as an image
+
+            def update(j, tensor, environment, phase=phase, scale=scale):
+                return _best(tensor, environment, phase=phase[j], real=real, eps=eps, scale=scale)
+
             tensors = list(basis.tensors)
             block = [tensors[program.slot[i]] for i in steps]
             for _ in range(passes):
-                for j in trainable:
-                    # JAX's gradient is the conjugate (CLAUDE.md 1)
-                    environment = np.conj(np.asarray(_block_gradient(block, m, code=code)[j]))
-                    block[j] = _best(
-                        block[j], environment, phase=phase[j], real=real, eps=eps, scale=scale
-                    )
+                block = _visit(block, m, code=code, trainable=trainable, update=update)
             for i, t in zip(steps, block):
                 tensors[program.slot[i]] = t
             basis = with_tensors(basis, tensors)
