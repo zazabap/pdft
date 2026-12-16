@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-from functools import partial
 
 import jax
 import jax.numpy as jnp
@@ -13,16 +12,14 @@ import pytest
 import pdft
 import pdft.training.exact as exact
 from pdft.bases.core import cp_phases, program_of, with_cp_phases, with_tensors
-from pdft.circuit.builder import CircuitCode
+from pdft.circuit.builder import CircuitCode, apply_program
 from pdft.loss import topk_truncate
 from pdft.training.exact import (
     _PRECISIONS,
     _best,
-    _block_gradient,
-    _block_matrix,
-    _block_objective,
     _block_program,
     _codes,
+    _visit,
     block_correlation,
     separable_blocks,
     train_basis_exact,
@@ -42,6 +39,24 @@ def _separable(basis) -> bool:
 
 def _block_code(program, qubits, steps) -> CircuitCode:
     return CircuitCode(_block_program(program, qubits, steps))
+
+
+def _block_unitary(code: CircuitCode, block, dtype=jnp.complex128):
+    """The block's unitary ``U_b``: column ``j`` its circuit applied to the ``j``-th basis vector."""
+    eye = jnp.eye(2**code.program.m, dtype=dtype)[:, :, None]
+    return apply_program(code.program, block, eye)[:, :, 0].T
+
+
+def _environments(code: CircuitCode, block, m) -> list[np.ndarray]:
+    """Every gate's environment by its definition, the derivative of ``Re tr(M^H U_b)``: the oracle for ``_visit``."""
+    m = m.astype(jnp.complex128)
+
+    def objective(tensors):
+        return jnp.real(jnp.sum(jnp.conj(m) * _block_unitary(code, tensors)))
+
+    block = [t.astype(jnp.complex128) for t in block]
+    # JAX's gradient is the conjugate (CLAUDE.md 1)
+    return [np.conj(np.asarray(g)) for g in jax.grad(objective)(block)]
 
 
 @pytest.mark.parametrize(("precision", "rel"), [("double", 1e-10), ("single", 1e-5)])
@@ -71,9 +86,87 @@ def test_block_correlation_is_the_transforms_inner_product(case: str, precision:
         wide = block_correlation(basis, steps, images, [c.astype(jnp.complex128) for c in codes])
         assert bool(jnp.array_equal(m, wide)) == (precision == "double")  # summed in double only
         code = _block_code(program, qubits, steps)
-        u = _block_matrix(code, [basis.tensors[program.slot[i]] for i in steps], dtype)
+        u = _block_unitary(code, [basis.tensors[program.slot[i]] for i in steps], dtype)
         assert float(jnp.real(jnp.sum(jnp.conj(m) * u))) == pytest.approx(whole, rel=rel)
     assert _codes(basis, images[0], [3], dtype)[0].dtype == dtype
+
+
+@pytest.mark.parametrize(("dtype", "rel"), [(jnp.complex128, 1e-13), (jnp.complex64, 1e-5)])
+@pytest.mark.parametrize("case", sorted(BASES))
+def test_a_pass_gives_every_gate_its_environment(case: str, dtype, rel: float) -> None:
+    """Each environment is the derivative at the gates as they are when it is used, the earlier ones already updated.
+
+    At gates with no symmetry and not quite unitary, as single-precision or
+    frozen ones are, and with every third gate frozen: it is still there for
+    the others. ``rel`` is next to the size of ``M``.
+    """
+    basis = BASES[case]()
+    if not hasattr(basis, "program") or not _separable(basis):
+        pytest.skip("not a separable circuit basis")
+    rng = case_rng(case)
+    basis = generic(basis, rng)
+    program = basis.program
+    for qubits, steps in separable_blocks(program):
+        code = _block_code(program, qubits, steps)
+        block = [basis.tensors[program.slot[i]] for i in steps]
+        block = [t * (1 + 1e-3 * jnp.asarray(complex_normal(rng, t.shape))) for t in block]
+        m = jnp.asarray(complex_normal(rng, (2 ** len(qubits),) * 2), dtype)
+        trainable = [j for j in range(len(steps)) if j % 3 != 1]
+        now, visited = list(block), []
+
+        def update(j, tensor, environment):
+            assert tensor is now[j]
+            expected = _environments(code, now, m)[j]
+            atol = rel * float(jnp.linalg.norm(m))
+            np.testing.assert_allclose(environment, expected, rtol=0, atol=atol)
+            visited.append(j)
+            phase = program.steps[steps[j]][0] == "CP"
+            now[j] = _best(tensor, environment, phase=phase, real=False, eps=EPS)
+            return now[j]
+
+        after = _visit(block, m, code=code, trainable=trainable, update=update)
+        assert visited == trainable
+        assert all(a is b for a, b in zip(after, now))
+
+
+def test_a_pass_is_linear_in_the_number_of_gates(monkeypatch) -> None:
+    """A pass applies each gate at most three times: once to make ``W``, twice to move it past the gate.
+
+    The gradient of the whole block, at every gate, gives the same numbers;
+    only the count and the memory tell the two apart.
+    """
+    applied = []
+
+    def counting(program, *args, **kwargs):
+        applied.append(len(program.steps))
+        return apply_program(program, *args, **kwargs)
+
+    monkeypatch.setattr(exact, "apply_program", counting)
+    basis = pdft.RichBasis(m=4, n=2)
+    program = basis.program
+    qubits, steps = separable_blocks(program)[0]
+    block = [basis.tensors[program.slot[i]] for i in steps]
+    m = jnp.asarray(complex_normal(np.random.default_rng(59), (16, 16)))
+    count = len(steps)
+    _visit(
+        block,
+        m,
+        code=_block_code(program, qubits, steps),
+        trainable=range(count),
+        update=lambda j, tensor, environment: tensor,
+    )
+    assert sum(applied) == count + 2 * (count - 1)
+
+
+@pytest.mark.parametrize("kind", ["H", "CP"])
+def test_a_singular_gate_is_refused(kind: str) -> None:
+    basis = pdft.QFTBasis(m=2, n=2)
+    i = basis.program.tensor_indices(kind=kind)[0]
+    tensors = list(basis.tensors)
+    tensors[i] = jnp.zeros_like(tensors[i])
+    images = _images(np.random.default_rng(61), 2, 2, 2)
+    with pytest.raises(ValueError, match=f"a {kind} gate's tensor is singular"):
+        train_basis_exact(with_tensors(basis, tensors), dataset=images, k=3, sweeps=1)
 
 
 def test_blocks_of_a_qft_are_its_registers() -> None:
@@ -286,12 +379,11 @@ def test_a_sweep_visits_the_gates_in_the_order_they_act() -> None:
     qubits, steps = separable_blocks(program)[-1]
     m = block_correlation(trained, steps, images, codes)
     block = [trained.tensors[program.slot[i]] for i in steps]
-    gradient = _block_gradient(block, m, code=_block_code(program, qubits, steps))
+    environments = _environments(_block_code(program, qubits, steps), block, m)
 
     def at_its_best(j: int) -> bool:
-        environment = np.conj(np.asarray(gradient[j]))
         phase = program.steps[steps[j]][0] == "CP"
-        best = _best(block[j], environment, phase=phase, real=False, eps=EPS)
+        best = _best(block[j], environments[j], phase=phase, real=False, eps=EPS)
         return bool(np.allclose(best, block[j], atol=1e-10))
 
     assert at_its_best(len(steps) - 1)
@@ -334,24 +426,6 @@ def test_the_codes_are_the_top_k_averaged_over_the_budgets() -> None:
     np.testing.assert_allclose(codes, (kept[0] + kept[1]) / 2, atol=1e-14)
     left = [float(jnp.sum(jnp.abs(c - h) ** 2)) for h in kept]
     assert tail == pytest.approx(sum(left) / 2, rel=1e-12)
-
-
-@pytest.mark.parametrize("dtype", [jnp.complex64, jnp.complex128])
-def test_a_blocks_objective_is_taken_behind_a_barrier_in_the_precision_of_m(dtype) -> None:
-    """Neither shows in a number on a CPU: the barrier is a compile-time property (CLAUDE.md 14), and
-    the block's unitary, as large as the image for a two-register circuit with m == n, is memory that
-    single precision halves.
-    """
-    basis = pdft.RichBasis(m=2, n=1)
-    program = basis.program
-    qubits, steps = separable_blocks(program)[0]
-    block = [basis.tensors[program.slot[i]] for i in steps]  # complex128
-    m = jnp.eye(2 ** len(qubits), dtype=dtype)
-    objective = partial(_block_objective, code=_block_code(program, qubits, steps))
-    traced = jax.make_jaxpr(objective)(block, m).jaxpr
-    barriers = [e for e in traced.eqns if e.primitive.name == "optimization_barrier"]
-    assert [v.aval.dtype for e in barriers for v in e.invars] == [dtype]
-    assert "optimization_barrier" in str(jax.make_jaxpr(jax.grad(objective))(block, m))
 
 
 def test_a_complex_basis_on_real_images_is_trained_as_on_complex_ones() -> None:
@@ -497,14 +571,14 @@ def test_arguments_are_checked(change: dict, error: type, match: str) -> None:
 
 @pytest.fixture
 def gate_steps(monkeypatch) -> list:
-    """Every call the trainer makes to the gate step, as ``(m, code)``."""
+    """Every pass the trainer makes over a block's gates, as ``(m, code)``."""
     calls = []
 
-    def gradient(block, m, *, code):
+    def visit(block, m, *, code, **kwargs):
         calls.append((m, code))
-        return _block_gradient(block, m, code=code)
+        return _visit(block, m, code=code, **kwargs)
 
-    monkeypatch.setattr(exact, "_block_gradient", gradient)
+    monkeypatch.setattr(exact, "_visit", visit)
     return calls
 
 
@@ -539,25 +613,23 @@ def test_single_precision_follows_double(tensors, atol: float, gate_steps: list)
         assert np.allclose(u @ u.conj().T, np.eye(d), atol=atol)
 
 
-def test_the_gate_step_keeps_the_bases_arithmetic(gate_steps: list) -> None:
+def test_the_gate_step_keeps_the_bases_arithmetic(monkeypatch) -> None:
     """A basis built with pdft 0.3.0's arithmetic (CLAUDE.md 10) gets it in its gate step too, not the default."""
+    used = []
+
+    def recording(*args, inverse=False, **arithmetic):
+        used.append(arithmetic)
+        return apply_program(*args, inverse=inverse, **arithmetic)
+
+    monkeypatch.setattr(exact, "apply_program", recording)
     default = pdft.QFTBasis(m=2, n=2)
     contraction = dataclasses.replace(default.code, slices=False, merge_diagonals=False)
-    basis = pdft.QFTBasis(m=2, n=2, code=contraction)
-    train_basis_exact(basis, dataset=_images(np.random.default_rng(43), 2, 2, 2), k=3, sweeps=1)
-    assert gate_steps
-    assert all(not (c.slices or c.merge_diagonals or c.inverse) for _, c in gate_steps)
-    # and the block's unitary is computed with it: the default slices its Hadamards instead
-    qubits, steps = separable_blocks(basis.program)[0]
-    block = [basis.tensors[basis.program.slot[i]] for i in steps]
-
-    def contractions(code) -> int:
-        traced = jax.make_jaxpr(lambda t: _block_matrix(code, t, jnp.complex128))(block)
-        return str(traced).count("dot_general")
-
-    code = gate_steps[0][1]
-    assert contractions(code) > 0
-    assert contractions(dataclasses.replace(code, slices=True, merge_diagonals=True)) == 0
+    images = _images(np.random.default_rng(43), 2, 2, 2)
+    for basis, on in ((pdft.QFTBasis(m=2, n=2, code=contraction), False), (default, True)):
+        used.clear()
+        train_basis_exact(basis, dataset=images, k=3, sweeps=1)
+        assert used
+        assert all(a == {"slices": on, "merge_diagonals": on} for a in used)
 
 
 def test_each_update_is_told_the_size_of_its_blocks_m(gate_steps: list, monkeypatch) -> None:
@@ -577,5 +649,6 @@ def test_each_update_is_told_the_size_of_its_blocks_m(gate_steps: list, monkeypa
     basis = pdft.QFTBasis(m=2, n=2)
     train_basis_exact(basis, dataset=_images(np.random.default_rng(53), 2, 2, 2), k=3, sweeps=1)
     sizes = [float(jnp.linalg.norm(m)) for m, _ in gate_steps]
-    assert scales == pytest.approx(sizes, rel=1e-12)
+    gates = [len(c.program.steps) for _, c in gate_steps]
+    assert scales == pytest.approx(np.repeat(sizes, gates), rel=1e-12)
     assert min(scales) > 0
