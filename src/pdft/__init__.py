@@ -7,7 +7,9 @@ tolerances are unreachable.
 Also enables a persistent JAX compilation cache by default, so the
 ~20-second JIT-compile cost of the Adam step is paid once per basis
 shape across all runs. Override the cache dir with JAX_COMPILATION_CACHE_DIR
-or disable entirely by setting PDFT_DISABLE_COMPILE_CACHE=1.
+or disable entirely by setting PDFT_DISABLE_COMPILE_CACHE=1. A cache dir
+configured before the import (``jax.config.update("jax_compilation_cache_dir",
+...)``) is kept; the default applies only when there is none.
 
 Public API: import from subpackages directly, e.g.
 
@@ -31,13 +33,18 @@ import jax as _jax
 _jax.config.update("jax_enable_x64", True)
 
 if not _os.environ.get("PDFT_DISABLE_COMPILE_CACHE"):
-    _cache_dir = _os.environ.get("JAX_COMPILATION_CACHE_DIR")
+    # A directory that is already configured is not replaced: the caller's
+    # ``jax.config.update`` comes first, then the environment variable (which
+    # JAX reads into its config itself), and only then the default.
+    _configured = _jax.config.jax_compilation_cache_dir
+    _cache_dir = _configured or _os.environ.get("JAX_COMPILATION_CACHE_DIR")
     if not _cache_dir:
         _xdg = _os.environ.get("XDG_CACHE_HOME") or str(_Path.home() / ".cache")
         _cache_dir = str(_Path(_xdg) / "pdft" / "jax-compile-cache")
     try:
         _Path(_cache_dir).mkdir(parents=True, exist_ok=True)
-        _jax.config.update("jax_compilation_cache_dir", _cache_dir)
+        if _cache_dir != _configured:
+            _jax.config.update("jax_compilation_cache_dir", _cache_dir)
         _jax.config.update("jax_persistent_cache_min_compile_time_secs", 0.0)
     except OSError:
         pass
