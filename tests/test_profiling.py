@@ -15,6 +15,7 @@ from __future__ import annotations
 import csv
 from pathlib import Path
 
+import jax
 import numpy as np
 import pytest
 
@@ -195,6 +196,35 @@ def test_maybe_trace_with_none_is_noop():
     """trace_dir=None must yield a context manager that produces None."""
     with _maybe_trace(None) as t:
         assert t is None
+
+
+def test_the_step_is_compiled_once():
+    """Tensors and Adam moments are committed to the device before step 0, as the dataset is.
+
+    Left uncommitted, they come back from the first step committed, and the
+    second step is lowered and compiled again for the other placement: the
+    first "warm" record then took a thousand times the later ones. Counted on
+    the lowering, which happens with or without the persistent compile cache.
+    """
+    lowered = []
+
+    def listen(event, duration, fun_name=None, **_):
+        if event.endswith("jaxpr_to_mlir_module_duration") and "step_fn" in str(fun_name):
+            lowered.append(fun_name)
+
+    jax.monitoring.register_event_duration_secs_listener(listen)
+    try:
+        report = pdft.profiling.profile_training(
+            pdft.QFTBasis(m=M, n=N),
+            dataset=_synthetic_imgs(8),
+            loss=pdft.L1Norm(),
+            n_steps=4,
+            batch_size=2,
+        )
+    finally:
+        jax.monitoring.unregister_event_duration_listener(listen)
+    assert [record.phase for record in report.records] == ["compile", "warm", "warm", "warm"]
+    assert len(lowered) == 1
 
 
 def test_profiling_takes_the_steps_the_trainer_takes():
