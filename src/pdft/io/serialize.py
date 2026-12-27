@@ -1,8 +1,11 @@
 """Cross-language JSON serialization for AbstractSparseBasis instances.
 
 Mirror of upstream src/serialization.jl, for QFTBasis only: the other
-basis types have no JSON form here, and `basis_to_dict` / `basis_hash` must
-not be given one (they would label it a QFTBasis).
+basis types have no JSON form here, and `basis_to_dict` (so `save_basis`
+too) refuses one with a `TypeError`. `basis_hash` does not refuse:
+`pdft.tasks.compression` uses it to fingerprint the tensors of whatever basis
+it compresses with, and the string it hashes begins with ``QFTBasis`` for
+every type.
 
 Schema (QFTBasis):
     {
@@ -100,6 +103,10 @@ def basis_hash(basis: QFTBasis) -> str:
     tensor. Floats are formatted with `format_float_julia_like`, which is
     Python's `repr` adjusted to what Julia's `string(Float64)` prints (the two
     agree on `0.7071067811865475` and differ on `5e-07` against `5.0e-7`).
+
+    Any basis is accepted, and the string begins with ``QFTBasis`` whatever
+    its type: `compress` records this hash for every basis and `recover`
+    checks it. Only for a `QFTBasis` is it the hash upstream computes.
     """
     parts: list[str] = [f"QFTBasis:m={basis.m}:n={basis.n}:"]
     for t in basis.tensors:
@@ -117,7 +124,12 @@ def basis_to_dict(basis: QFTBasis) -> dict:
 
     Mirror of upstream src/serialization.jl:477-495. Tensor flattening is
     column-major to match Julia's `for val in tensor` iteration.
+
+    Any other basis is a `TypeError`: the dict says ``"type": "QFTBasis"``,
+    and `dict_to_basis` would read its tensors into a QFT circuit.
     """
+    if not isinstance(basis, QFTBasis):
+        raise TypeError(f"JSON serialization is for QFTBasis only, got {type(basis).__name__}")
     serialized_tensors: list[list[list[float]]] = []
     for t in basis.tensors:
         arr = np.asarray(t)
@@ -140,7 +152,7 @@ def dict_to_basis(d: dict) -> QFTBasis:
     """
     if d.get("type") != "QFTBasis":
         raise ValueError(
-            f"Unknown basis type: {d.get('type')!r}. Only QFTBasis is supported in Phase 2."
+            f"Unknown basis type: {d.get('type')!r}. Only QFTBasis is currently supported."
         )
     version = d.get("version", _VERSION)
     if version != _VERSION:
