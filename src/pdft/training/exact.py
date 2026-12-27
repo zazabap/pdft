@@ -449,10 +449,10 @@ def train_basis_exact(
     Notes
     -----
     When every image and every tensor is exactly real, as for a
-    ``RealRichBasis`` on real images, each environment is exactly real and
-    the updates are computed in real arithmetic: the basis stays exactly
-    real. One complex tensor makes every update complex, as under the
-    gradient trainers.
+    ``RealRichBasis`` or a ``DCT4Basis`` on real images, each environment is
+    exactly real and the updates are computed in real arithmetic: the basis
+    stays exactly real. One complex tensor makes every update complex, as
+    under the gradient trainers.
 
     Where the data leave a gate's best value open (several score the same,
     as when the images are zero or their codes already exact), the gate

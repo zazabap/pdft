@@ -148,8 +148,9 @@ def classify_manifold(t: Array) -> AbstractRiemannianManifold:
     nothing selects them: not this function, and no basis or trainer in the
     package. A basis whose tensors are all exactly real stays real through
     ``UnitaryManifold`` under a real objective (the Cayley retraction with a
-    real ``W`` preserves it), which is how ``RealRichBasis`` trains. One
-    complex tensor in the circuit is enough to make the others complex.
+    real ``W`` preserves it), which is how ``RealRichBasis`` and ``DCT4Basis``
+    train. One complex tensor in the circuit is enough to make the others
+    complex.
     """
     if is_unitary_general(t):
         return UnitaryManifold(d=t.shape[0])
