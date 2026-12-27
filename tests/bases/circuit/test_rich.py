@@ -257,6 +257,20 @@ def test_fit_to_dct_with_no_steps_returns_the_starting_tensors(n_steps, capsys):
     assert capsys.readouterr().out == ""
 
 
+def test_fit_to_dct_prints_nothing_when_not_verbose_and_fits_the_same(capsys):
+    from pdft.bases.circuit.rich import fit_to_dct
+
+    def fit(**options):
+        return fit_to_dct(lambda: pdft.RichBasis(m=2, n=1), n_steps=2, **options)
+
+    reported = fit()
+    assert capsys.readouterr().out.count("fit_to_dct step") == 1
+    silent = fit(verbose=False)
+    assert capsys.readouterr().out == ""
+    for a, b in zip(silent, reported):
+        np.testing.assert_allclose(a, b, rtol=0, atol=1e-12)
+
+
 def test_fit_to_dct_steps_at_the_learning_rate_it_is_given(capsys):
     """On a circuit that is not the DCT already, so the first step is a real one."""
     from pdft.bases.circuit.rich import fit_to_dct
