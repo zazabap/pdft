@@ -6,6 +6,7 @@ import pytest
 import pdft
 from pdft.bases import (
     BlockedBasis,
+    CircuitBasis,
     EntangledQFTBasis,
     QFTBasis,
     RealRichBasis,
@@ -13,7 +14,7 @@ from pdft.bases import (
     TEBDBasis,
     cp_phases,
 )
-from pdft.circuit.builder import controlled_phase_diag, is_compact_cp
+from pdft.circuit.builder import Gate, controlled_phase_diag, hadamard_gate, is_compact_cp
 from pdft.coherence import (
     certify_flat_modulus,
     coherence,
@@ -146,6 +147,59 @@ def test_rich_basis_has_no_diagonal_gates_so_cannot_be_certified():
     b = RichBasis(m=M, n=N)
     assert diagonal_tensor_indices(b) == []
     assert not certify_flat_modulus(b)
+
+
+class _TwoHadamards(CircuitBasis):
+    """A Hadamard on each of two wires, a diagonal gate, and a second Hadamard on wire 1.
+
+    The diagonal gate is the phase gate ``S`` on wire 1 whatever wire 2 holds,
+    and ``H S H`` is flat: the circuit has ``mu == 1`` where it stands, by the
+    value of a gate between two Hadamards and not by its structure.
+    """
+
+    @staticmethod
+    def emit(m, n):
+        s_on_wire_1 = jnp.array([[1, 1], [1j, 1j]], dtype=jnp.complex128)
+        return [
+            hadamard_gate(1),
+            hadamard_gate(2),
+            Gate(kind="CP", qubits=(1, 2), tensor=s_on_wire_1, phase=0.0),
+            hadamard_gate(1),
+        ]
+
+
+def test_two_hadamards_on_a_wire_are_not_certified():
+    """The proposition wants one Hadamard per wire; flat now and diagonal is not enough."""
+    basis = _TwoHadamards(1, 1)
+    hadamards, diagonal = basis.program.tensor_indices(kind="H"), diagonal_tensor_indices(basis)
+    assert (hadamards, diagonal) == ([0, 1, 2], [3])
+    assert is_flat_modulus(basis)
+    sampled = sampled_flat_modulus(basis, frozen_indices=hadamards)
+    assert not sampled["holds"] and sampled["worst_mu"] > 1.5
+
+    certificate = certify_flat_modulus(basis, frozen_indices=hadamards)
+    assert not certificate and certificate.mu == pytest.approx(1.0, abs=1e-12)
+    assert "qubit(s) [1] each receive more than one non-diagonal gate" in certificate.reason
+    # what it names is what has to be frozen, and then nothing is left that could move mu
+    assert certificate.offending_indices == diagonal
+    assert certify_flat_modulus(basis, frozen_indices=hadamards + diagonal)
+
+
+def test_a_gate_on_other_wires_is_free_beside_two_hadamards_on_a_wire():
+    """Only the gates on the wire with two Hadamards are held to it: a diagonal
+    gate on wires with one Hadamard each multiplies every entry by a phase."""
+
+    class _AndAThirdWire(CircuitBasis):
+        @staticmethod
+        def emit(m, n):
+            free = Gate(kind="CP", qubits=(2, 3), tensor=controlled_phase_diag(0.4), phase=0.4)
+            return [*_TwoHadamards.emit(1, 1), hadamard_gate(3), free]
+
+    basis = _AndAThirdWire(2, 1)
+    assert basis.program.sorted_steps[4:] == (("CP", (1, 2)), ("CP", (2, 3)))
+    assert not certify_flat_modulus(basis, frozen_indices=[0, 1, 2, 3])
+    assert certify_flat_modulus(basis, frozen_indices=[0, 1, 2, 3, 4])
+    assert sampled_flat_modulus(basis, frozen_indices=[0, 1, 2, 3, 4])["holds"]
 
 
 def test_certificate_is_falsy_when_the_basis_is_not_flat():

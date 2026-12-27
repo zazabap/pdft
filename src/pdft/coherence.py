@@ -65,6 +65,7 @@ the one that completes it best.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 
 import jax
@@ -146,6 +147,14 @@ def is_flat_modulus(basis, operator: Array | None = None, atol: float = 1e-8) ->
     return bool(jnp.allclose(jnp.abs(u), u.shape[0] ** -0.5, atol=atol))
 
 
+def _program(basis):
+    """The gate program of `basis`, or `None` for one that is not one of the package's circuits."""
+    try:
+        return program_of(basis)
+    except AttributeError:
+        return None
+
+
 def diagonal_tensor_indices(basis) -> list[int]:
     """Indices of the tensors that are diagonal in the computational basis.
 
@@ -158,11 +167,27 @@ def diagonal_tensor_indices(basis) -> list[int]:
     A basis that is not one of the package's circuits has no program; for it
     the tensors' values decide, as they did for every basis before.
     """
-    try:
-        program = program_of(basis)
-    except AttributeError:
+    program = _program(basis)
+    if program is None:
         return [i for i, t in enumerate(basis.tensors) if is_compact_cp(t)]
     return program.tensor_indices(kind="CP")
+
+
+def _crowded_wires(basis) -> tuple[list[int], list[int]]:
+    """The qubits more than one non-diagonal gate acts on, and the tensors of every gate on them.
+
+    A gate is non-diagonal unless its kind is ``"CP"``. On a wire with one
+    such gate the moduli of the operator do not depend on the diagonal gates
+    around it; with two, a diagonal gate between them decides how they
+    interfere. Nothing is found for a basis without a program.
+    """
+    program = _program(basis)
+    if program is None:
+        return [], []
+    steps = program.sorted_steps
+    counts = Counter(q for kind, qubits in steps if kind != "CP" for q in qubits)
+    wires = sorted(q for q, count in counts.items() if count > 1)
+    return wires, [i for i, (_, qubits) in enumerate(steps) if set(qubits) & set(wires)]
 
 
 @dataclass(frozen=True)
@@ -171,8 +196,9 @@ class FlatModulusCertificate:
 
     `holds` is the answer; `reason` says why in one line. `mu` is the coherence
     at the basis's current parameters, and `offending_indices` names the
-    trainable tensors that are not diagonal, which are exactly the ones that
-    would have to be frozen for the guarantee to apply.
+    trainable tensors that would have to be frozen for the guarantee to
+    apply: the ones that are not diagonal or, when all are diagonal, the ones
+    on a wire that more than one non-diagonal gate acts on.
     """
 
     holds: bool
@@ -192,9 +218,11 @@ def certify_flat_modulus(
 ) -> FlatModulusCertificate:
     """Certify that training cannot raise mu above 1.
 
-    Two conditions, both necessary. The basis must be flat-modulus *now*, and
-    every tensor left trainable must be diagonal --- then by the proposition in
-    the module docstring, mu == 1 for every value those parameters can take.
+    Three conditions. The basis must be flat-modulus *now*; every tensor left
+    trainable must be diagonal; and a trainable tensor may act only on wires
+    that receive at most one non-diagonal gate, the "one Hadamard per wire" of
+    the proposition in the module docstring. Then mu == 1 for every value
+    those parameters can take.
 
     `frozen_indices` is the same argument `train_basis_batched` accepts, so::
 
@@ -206,10 +234,14 @@ def certify_flat_modulus(
     Frozen non-diagonal gates are fine: a fixed Hadamard is what the
     proposition assumes. It is *training* them that voids it.
 
-    The proposition's other hypothesis, one Hadamard per wire, is not
-    checked. Every basis in the package satisfies it; for a circuit of your
-    own with two Hadamards on a wire the certificate can hold where
-    `sampled_flat_modulus` shows it does not.
+    The third condition is what a circuit of your own can fail: with two
+    Hadamards on a wire, a diagonal gate between them sets how they interfere
+    (``H S H`` is flat, ``H H`` is the identity), so such a circuit can be flat
+    now and not after training. The gates are counted on the basis's program,
+    any kind but ``"CP"`` as non-diagonal, and gates on other wires stay free
+    to train. The package's flat bases with diagonal gates (QFT, EntangledQFT
+    and the ``"cp"`` TEBD and MERA) have one Hadamard per wire. A basis
+    without a program is not checked for it.
     """
     operator = dense_operator(basis)
     mu = coherence(basis, operator)
@@ -239,6 +271,20 @@ def certify_flat_modulus(
             ),
             mu=mu,
             offending_indices=offending,
+        )
+
+    wires, on_them = _crowded_wires(basis)
+    exposed = [i for i in on_them if i not in frozen]
+    if exposed:
+        return FlatModulusCertificate(
+            holds=False,
+            reason=(
+                f"mu = {mu:.6g} now, but qubit(s) {wires} each receive more than one "
+                f"non-diagonal gate and {len(exposed)} trainable tensor(s) act on them, "
+                f"so training may raise it; freeze indices {exposed} to obtain the guarantee"
+            ),
+            mu=mu,
+            offending_indices=exposed,
         )
 
     return FlatModulusCertificate(
