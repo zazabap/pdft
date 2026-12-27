@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import operator
 from dataclasses import dataclass, fields, replace
 
 import jax
@@ -10,12 +11,12 @@ import numpy as np
 import pytest
 
 import pdft
-from pdft.bases import CircuitBasis, bases_allclose
+from pdft.bases import CircuitBasis, bases_allclose, with_tensors
 from pdft.bases.circuit.qft import qft_gates
 from pdft.bases.core import BasisTransforms
 from pdft.circuit.builder import CircuitCode, Program, cp_gate, hadamard_gate
 
-from ..helpers import CIRCUIT_CLASSES, CONTRACTION, complex_image
+from ..helpers import BASES, CIRCUIT_CLASSES, CONTRACTION, complex_image
 
 
 @dataclass(init=False)
@@ -131,8 +132,6 @@ def test_bases_allclose_compares_type_size_and_tensors():
     ],
 )
 def test_with_tensors_swaps_the_tensors_and_keeps_everything_else(make):
-    from pdft.bases import with_tensors
-
     basis = make()
     doubled = with_tensors(basis, [2 * t for t in basis.tensors])
     assert type(doubled) is type(basis) and doubled.image_size == basis.image_size
@@ -179,6 +178,28 @@ def test_dataclasses_replace_works_where_every_field_is_a_constructor_argument(c
     assert type(doubled) is cls and doubled.program == basis.program
     assert doubled.code == basis.code and doubled.inv_code == basis.inv_code
     assert all(jnp.array_equal(a, 2 * b) for a, b in zip(doubled.tensors, basis.tensors))
+
+
+@pytest.mark.parametrize("make", [*BASES.values(), lambda: _Toy(1, 2)], ids=[*BASES, "toy"])
+def test_two_bases_are_compared_with_bases_allclose_and_not_with_equals(make):
+    """``==`` between two bases is a ``TypeError`` that names ``bases_allclose``.
+
+    For every basis: the blocked one, the families declared as dataclasses,
+    and a dataclass subclass from outside the package (``_Toy``), which would
+    otherwise be given a field-by-field ``__eq__`` that fails on the arrays.
+    """
+    basis, other = make(), make()
+    shared = with_tensors(basis, basis.tensors)  # where ``==`` used to answer True
+    name = type(basis).__name__
+    for compare in (operator.eq, operator.ne):
+        for another in (other, shared):
+            with pytest.raises(TypeError, match=rf"{name} and {name}.*Use bases_allclose\(a, b\)"):
+                compare(basis, another)
+    # itself, and anything that is not a basis, are answered as before
+    assert operator.eq(basis, basis) and not operator.ne(basis, basis)
+    assert all(operator.ne(basis, thing) for thing in (None, 3, "basis"))
+    with pytest.raises(TypeError, match="unhashable"):
+        hash(basis)
 
 
 @pytest.mark.parametrize("cls", CIRCUIT_CLASSES)

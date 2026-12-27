@@ -111,14 +111,22 @@ def unstack_tensors(batch: Array, indices: list[int], *, into: list) -> None:
 
 
 def is_unitary_general(t: Array, atol: float = 1e-6) -> bool:
-    """True if `t @ t.conj().T ≈ I`. False for non-square.
+    """True if every entry of `t @ t.conj().T` is within `atol` of the identity's. False for non-square.
 
-    Mirror of upstream src/manifolds.jl:103-107.
+    Mirror of upstream src/manifolds.jl:103-107, `isapprox(t * t', I, atol=1e-6)`:
+    `atol` is the whole tolerance, with no relative part (`rtol=0.0`; the
+    default of `jnp.allclose` would allow the diagonal another `1e-5`).
+
+    The product is taken with `precision="highest"`. Without it a GPU
+    multiplies single-precision matrices in TF32, which leaves a complex64
+    Hadamard `2e-4` from unitary, far outside `atol`; with it the error is
+    the `6e-8` of single precision.
     """
     if t.ndim != 2 or t.shape[0] != t.shape[1]:
         return False
     I_mat = jnp.eye(t.shape[0], dtype=t.dtype)
-    return bool(jnp.allclose(t @ jnp.conj(t).T, I_mat, atol=atol))
+    gram = jnp.matmul(t, jnp.conj(t).T, precision="highest")
+    return bool(jnp.allclose(gram, I_mat, atol=atol, rtol=0.0))
 
 
 def is_unitary_2qubit(t: Array, atol: float = 1e-6) -> bool:
@@ -148,8 +156,9 @@ def classify_manifold(t: Array) -> AbstractRiemannianManifold:
     nothing selects them: not this function, and no basis or trainer in the
     package. A basis whose tensors are all exactly real stays real through
     ``UnitaryManifold`` under a real objective (the Cayley retraction with a
-    real ``W`` preserves it), which is how ``RealRichBasis`` trains. One
-    complex tensor in the circuit is enough to make the others complex.
+    real ``W`` preserves it), which is how ``RealRichBasis`` and ``DCT4Basis``
+    train. One complex tensor in the circuit is enough to make the others
+    complex.
     """
     if is_unitary_general(t):
         return UnitaryManifold(d=t.shape[0])

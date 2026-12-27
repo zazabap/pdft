@@ -34,12 +34,14 @@ bit reversal, realised as the bit-reversed output convention (matching
 At init the forward operator equals the bit-reversed orthonormal DCT-IV per
 dimension. Every gate is a learnable leaf on the manifold the optimiser picks
 from its values: R_y and branch-H on U(2), CR_y and mirror-Q on U(4), the
-Delta sign on the phase manifold. The gate tensors are real to rounding: the
-Delta sign is stored as ``exp(i*pi)``, whose imaginary part is ``1.2e-16``, and
-everything else is exactly real. Training does not keep the operator
-real-orthogonal: the optimisers amplify that imaginary part (see
-``DCT4Basis``), so the circuit relaxes from the exact transform within the
-unitaries (cf. ``all_real_dct_zero_ancilla.tex`` for the real construction).
+Delta sign on the phase manifold. Every gate tensor is exactly real (stored
+complex128 with a zero imaginary part; the Delta sign is ``[[1, 1], [1, -1]]``,
+not ``exp(i*pi)``). On real images the gradients are then exactly real, and
+training keeps every tensor exactly real: the circuit relaxes from the exact
+transform within the real-orthogonal matrices, and its Delta signs, real
+points of the phase manifold, do not move (cf.
+``all_real_dct_zero_ancilla.tex`` for the real construction). On complex
+images it relaxes within the unitaries, as QFT does.
 
 2D DCT-IV = (m-qubit DCT-IV on row qubits) tensor (n-qubit DCT-IV on col
 qubits); no entanglement between blocks.
@@ -59,7 +61,6 @@ from ...circuit.builder import (
     check_qubits,
     compile_circuit,
     controlled,
-    cp_gate,
     hadamard_gate,
     two_registers,
 )
@@ -83,6 +84,12 @@ def _ry(theta: float) -> Array:
 
 
 _BIT_FLIP = jnp.asarray([[0.0, 1.0], [1.0, 0.0]], dtype=jnp.complex128)
+
+# The Delta sign, a controlled phase of pi in compact form with its -1 written
+# out. ``cp_gate(..., pi)`` would store ``exp(1j * pi)``, whose imaginary part
+# is 1.2e-16, and one complex entry is enough for the optimisers to carry the
+# whole circuit off the reals.
+_SIGN = jnp.array([[1.0, 1.0], [1.0, -1.0]], dtype=jnp.complex128)
 
 
 def _cnot_u4() -> Array:
@@ -147,7 +154,7 @@ def _dct4_gates_1d(n_qubits: int, offset: int, parametrization: str = "o4") -> l
         level(k + 1)
         # D: Delta sign  +  H: branch Hadamard merge
         if lower:
-            gates.append(cp_gate(Q(b), Q(k + 1), float(np.pi)))
+            gates.append(Gate(kind="CP", qubits=(Q(b), Q(k + 1)), tensor=_SIGN, phase=float(np.pi)))
         gates.append(hadamard_gate(Q(b)))
 
     level(0)

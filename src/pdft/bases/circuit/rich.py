@@ -86,6 +86,7 @@ def fit_to_dct(
     *,
     n_steps: int = 2000,
     lr: float = 0.02,
+    verbose: bool = True,
 ) -> list[Array]:
     """Fit a parametric basis so its forward circuit ≈ DCT_2D.
 
@@ -101,6 +102,9 @@ def fit_to_dct(
         much faster when DCT lies in the parametric family.
     lr : float
         Adam learning rate.
+    verbose : bool
+        Print the loss at the first step and at every 200th, the default.
+        ``False`` prints nothing; the fit is the same either way.
 
     The loss is the Frobenius² distance between the circuit's action on
     a complete basis and ``DCT_{2^m} ⊗ DCT_{2^n}``. If the family does
@@ -133,7 +137,7 @@ def fit_to_dct(
         nonlocal step
         step += 1
         loss_val, grads = value_and_grad(tensors)
-        if step % 200 == 0 or step == 1:
+        if verbose and (step % 200 == 0 or step == 1):
             print(
                 f"  fit_to_dct step {step:>4d}: loss={float(loss_val):.4e} "
                 f"(elapsed {time.perf_counter() - t0:.1f}s)",

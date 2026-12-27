@@ -102,6 +102,13 @@ def test_tebd_basis_rejects_wrong_phase_length():
         TEBDBasis(m=2, n=2, phases=[0.1, 0.2])
 
 
+@pytest.mark.parametrize("m, n", [(1, 2), (2, 1)])
+def test_tebd_basis_rejects_a_one_qubit_register(m, n):
+    """A ring on one qubit is the gate (q, q): refused when built, not at the first transform."""
+    with pytest.raises(ValueError, match="at least 2 qubits in each register"):
+        TEBDBasis(m, n)
+
+
 # ---------- MERABasis ----------
 
 

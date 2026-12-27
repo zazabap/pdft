@@ -88,7 +88,14 @@ def tebd_gates(
     Step 1, the split of ``phases`` between the two rings and the choice of
     gate form are ``hadamards_then_layers``, which MERA uses too. What is
     TEBD's own is the ring of one register, ``_ring``.
+
+    A ring needs two qubits: with one, its only gate is the wrap-around
+    ``(q, q)``, which is no two-qubit gate. So ``m < 2`` or ``n < 2`` is a
+    ``ValueError`` here, where the circuit is built, and not a reshape error
+    at the first transform.
     """
+    if m < 2 or n < 2:
+        raise ValueError(f"a TEBD ring needs at least 2 qubits in each register, got m={m}, n={n}")
     return hadamards_then_layers(_ring, _n_tebd_gates, m, n, phases, parametrization)
 
 

@@ -97,7 +97,7 @@ class BlockCode:
 # ---------------------------------------------------------------------------
 
 
-@dataclass
+@dataclass(eq=False)
 class BlockedBasis(BasisTransforms):
     """Wraps an inner parametric basis as a within-block transform.
 

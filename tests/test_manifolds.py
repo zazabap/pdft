@@ -3,11 +3,14 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+import pdft
 from pdft import manifolds
+from pdft.circuit.builder import HADAMARD, controlled_phase_diag
 from pdft.manifolds import (
     AbstractRiemannianManifold,
     EuclideanManifold,
     PhaseManifold,
+    Unitary2qManifold,
     UnitaryManifold,
     _make_identity_batch,
     batched_adjoint,
@@ -20,7 +23,7 @@ from pdft.manifolds import (
     unstack_tensors,
 )
 
-from .helpers import complex_image, random_unitary
+from .helpers import complex_image, random_unitary, single_precision
 
 
 def test_batched_matmul_shape():
@@ -113,6 +116,56 @@ def test_classify_manifold_dispatches_on_unitarity():
     assert isinstance(classify_manifold(H), UnitaryManifold)
     nonunit = jnp.array([[1.0 + 0j, 2.0], [3.0, 4.0]])
     assert isinstance(classify_manifold(nonunit), PhaseManifold)
+
+
+def test_is_unitary_general_takes_atol_as_the_whole_tolerance():
+    """Upstream's ``isapprox(t * t', I, atol=1e-6)`` has no relative part. The
+    default ``rtol`` of ``jnp.allclose`` would let the diagonal be off by another ``1e-5``."""
+    H = jnp.asarray(HADAMARD)
+    assert is_unitary_general((1 + 2e-7) * H)  # the diagonal of t t^H is off by 4e-7
+    assert not is_unitary_general((1 + 2e-6) * H)  # by 4e-6: inside 1e-6 + 1e-5, outside 1e-6
+    assert is_unitary_general((1 + 2e-6) * H, atol=1e-5)
+
+
+@pytest.mark.parametrize("dtype", [jnp.complex128, jnp.complex64])
+def test_the_manifold_of_a_tensor_does_not_depend_on_its_precision(dtype):
+    """A complex64 unitary is unitary to ``6e-8``, well inside the tolerance.
+
+    On a GPU that holds only if the product ``t t^H`` is taken at full
+    precision: in TF32 it is off by ``2e-4`` and every single-precision
+    Hadamard and dense gate was classified as a phase tensor.
+    """
+    dense = jnp.asarray(random_unitary(np.random.default_rng(0), 4), dtype)
+    assert classify_manifold(jnp.asarray(HADAMARD, dtype)) == UnitaryManifold(d=2)
+    assert classify_manifold(dense) == UnitaryManifold(d=4)
+    assert classify_manifold(dense.reshape(2, 2, 2, 2)) == Unitary2qManifold()
+    assert classify_manifold(controlled_phase_diag(0.3).astype(dtype)) == PhaseManifold()
+
+
+def test_single_precision_tensors_stay_unitary_under_adam():
+    """A few Adam steps on complex64 tensors keep every unitary gate unitary.
+
+    ``DCT4Basis`` has gates on all three manifolds. Classified in TF32, its
+    Hadamards and rotations were trained as phase tensors: entry by entry
+    onto the unit circle, which is not a unitary matrix.
+    """
+    double = pdft.DCT4Basis(2, 2)
+    basis = single_precision(double)
+    assert group_by_manifold(basis.tensors) == group_by_manifold(double.tensors)
+    trained = pdft.train_basis(
+        basis,
+        target=complex_image(basis.image_size).astype(jnp.complex64),
+        loss=pdft.L1Norm(),
+        optimizer=pdft.RiemannianAdam(lr=0.01),
+        steps=5,
+    ).basis
+    unitary = [i for i, (kind, _) in enumerate(basis.program.sorted_steps) if kind != "CP"]
+    assert len(unitary) == 14
+    for i in unitary:
+        gate = np.asarray(trained.tensors[i])
+        matrix = gate.reshape(2 ** (gate.ndim // 2), -1)
+        np.testing.assert_allclose(matrix @ matrix.conj().T, np.eye(len(matrix)), atol=1e-6)
+        assert np.max(np.abs(gate - np.asarray(basis.tensors[i]))) > 1e-4  # and it was trained
 
 
 def test_group_by_manifold_buckets_indices():

@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 from scipy.fft import dct
 
+import pdft
 from pdft.bases.base import DCT4Basis
 from pdft.bases.circuit.dct4 import (
     _cnot_u4,
@@ -108,6 +109,36 @@ def test_dct4_basis_roundtrip_and_real():
         assert np.allclose(np.asarray(fwd).imag, 0.0, atol=1e-12)
         rec = b.inverse_transform(fwd)
         assert jnp.allclose(rec, pic, atol=1e-10)
+
+
+@pytest.mark.parametrize("parametrization", ["o4", "controlled"])
+def test_dct4_basis_is_exactly_real_and_training_on_real_images_keeps_it_so(parametrization):
+    """Zero imaginary parts, not small ones: an ``exp(i*pi)`` sign carries ``1.2e-16``,
+    which twenty Adam steps turned into ``1e-2``."""
+
+    def max_imag(basis):
+        return max(float(jnp.max(jnp.abs(jnp.imag(t)))) for t in basis.tensors)
+
+    basis = DCT4Basis(3, 2, parametrization=parametrization)
+    assert max_imag(basis) == 0.0
+    rng = np.random.default_rng(0)
+    images = [jnp.asarray(rng.standard_normal(basis.image_size)) for _ in range(4)]
+    trained = pdft.train_basis_batched(
+        basis,
+        dataset=images,
+        loss=pdft.L1Norm(),
+        epochs=10,
+        batch_size=2,
+        optimizer=pdft.RiemannianAdam(lr=0.01),
+        validation_split=0.0,
+    ).basis
+    assert max_imag(trained) == 0.0
+    moved = [float(jnp.max(jnp.abs(a - b))) for a, b in zip(trained.tensors, basis.tensors)]
+    assert max(moved) > 1e-2
+    # a real gradient has no component along the phase manifold at +-1: the signs stay put
+    signs = basis.program.tensor_indices(kind="CP")
+    assert len(signs) == 3 and all(moved[i] == 0.0 for i in signs)
+    assert float(jnp.max(jnp.abs(jnp.imag(trained.forward_transform(images[0]))))) == 0.0
 
 
 def test_dct4_gates_are_at_most_two_qubit():

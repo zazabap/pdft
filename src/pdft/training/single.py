@@ -23,7 +23,6 @@ def train_basis(
     optimizer: AbstractRiemannianOptimizer,
     steps: int,
     seed: int = 0,
-    device: str = "cpu",
 ) -> TrainingResult:
     """Train `basis` to minimize `loss(basis.tensors, target)` over `steps`.
 

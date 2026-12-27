@@ -51,6 +51,7 @@ def adam_stepper(
     eps: float,
     max_grad_norm: float | None,
     frozen_set: frozenset[int] | None = None,
+    device: jax.Device | None = None,
 ):
     """``step(tensors, batch, lr, step_number) -> (tensors, loss)``: the fused step with its moments.
 
@@ -65,6 +66,12 @@ def adam_stepper(
     ``optimize(max_iter=1)`` would zero them on every batch. ``lr`` and
     ``step_number`` are plain numbers: they reach the compiled step as traced
     arrays, so a schedule does not recompile it.
+
+    ``device`` commits the moment buffers to a device, for a caller whose
+    tensors and batches are committed to it (``jax.device_put``). A jitted
+    function returns committed arrays as soon as one argument is committed,
+    so moments left uncommitted would come back committed after the first
+    step and the second would be compiled again, for the other placement.
     """
     step_fn = _build_jit_adam_step(
         objective,
@@ -77,6 +84,8 @@ def adam_stepper(
         frozen_set=frozen_set,
     )
     m_state, v_state = init_adam_moments(tensors, manifolds)
+    if device is not None:
+        m_state, v_state = jax.device_put((m_state, v_state), device)
 
     def step(tensors: list[Array], batch: Array, lr: float, step_number: int):
         nonlocal m_state, v_state

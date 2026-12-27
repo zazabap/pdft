@@ -12,7 +12,7 @@ license = { file = "LICENSE" }
 authors = [{ name = "zazabap" }]
 keywords = ["quantum", "dft", "fourier", "variational", "manifold-optimization", "jax"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
@@ -32,6 +32,7 @@ dev = [
     "pytest-cov>=4",
     "ruff>=0.6,<0.17",
     "numpy>=1.26",
+    "scipy>=1.11",
     "jaxtyping>=0.2",
     "matplotlib>=3.8",
 ]

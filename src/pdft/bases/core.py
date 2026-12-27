@@ -62,6 +62,24 @@ class BasisTransforms:
 
     _apply: ClassVar[Callable[..., Array]] = staticmethod(apply_circuit)
 
+    def __eq__(self, other):
+        """Refuse ``==`` between two bases; anything that is not a basis is simply unequal.
+
+        Equality of two bases is a comparison of arrays, which needs a
+        tolerance: ``bases_allclose`` takes one. The field-by-field ``==`` a
+        dataclass generates reaches the tensor lists and raises JAX's error
+        about the truth value of an array. A basis still equals itself, as it
+        does inside a list or a tuple, where Python compares by identity first.
+        """
+        if self is other:
+            return True
+        if not isinstance(other, BasisTransforms):
+            return NotImplemented
+        raise TypeError(
+            f"'==' is not defined between two bases ({type(self).__name__} and "
+            f"{type(other).__name__}): their tensors are arrays. Use bases_allclose(a, b)."
+        )
+
     @property
     def inv_tensors(self) -> list[Array]:
         """The tensor list itself.
@@ -111,7 +129,7 @@ def _map_planes(transform: Callable[[Array], Array], x: Array) -> Array:
     return transform(x)
 
 
-@dataclass(init=False)
+@dataclass(init=False, eq=False)
 class CircuitBasis(BasisTransforms):
     """A basis that is a gate circuit on ``m`` row qubits and ``n`` column qubits.
 
@@ -119,9 +137,9 @@ class CircuitBasis(BasisTransforms):
     ``perm_vec``); ``program`` says which gate each one is and when it acts.
     ``code`` and ``inv_code`` are the program's forward and inverse appliers;
     they compare by program, so they and ``program`` are left out of the
-    ``repr``. To compare two bases use ``bases_allclose``: ``==`` compares the
-    tensor lists and raises as soon as it reaches two distinct arrays (it is
-    ``True`` only when every tensor is the same object).
+    ``repr``. To compare two bases use ``bases_allclose``: ``==`` and ``!=``
+    between two bases raise a ``TypeError`` that says so, in every subclass,
+    one declared as a dataclass included, and a basis is not hashable.
     ``program`` is derived, never passed in, which keeps
     ``dataclasses.replace(basis, tensors=...)`` working on the bases whose
     fields are all constructor arguments.
@@ -169,6 +187,11 @@ class CircuitBasis(BasisTransforms):
     def __init_subclass__(cls, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
         tree_util.register_pytree_node(cls, _flatten, partial(_unflatten, cls))
+        # A subclass declared as a dataclass would be given a field-by-field
+        # ``__eq__``. ``dataclass`` keeps one the class already has, so the
+        # refusal goes into the namespace before the decorator runs.
+        if "__eq__" not in vars(cls):
+            cls.__eq__ = BasisTransforms.__eq__
 
     def _init(
         self,

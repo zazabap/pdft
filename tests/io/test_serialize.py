@@ -4,7 +4,7 @@ from pathlib import Path
 import jax.numpy as jnp
 import pytest
 
-from pdft.bases.base import QFTBasis, bases_allclose
+from pdft.bases.base import QFTBasis, TEBDBasis, bases_allclose
 from pdft.io.serialize import basis_hash, basis_to_dict, dict_to_basis, load_basis, save_basis
 
 
@@ -55,6 +55,15 @@ def test_basis_to_dict_has_required_fields():
     for t, serialized in zip(b.tensors, d["tensors"]):
         assert len(serialized) == t.size
         assert all(len(pair) == 2 for pair in serialized)
+
+
+def test_another_basis_is_refused_and_not_labelled_a_qft_basis(tmp_path: Path):
+    basis = TEBDBasis(2, 2)
+    with pytest.raises(TypeError, match="QFTBasis only, got TEBDBasis"):
+        basis_to_dict(basis)
+    with pytest.raises(TypeError, match="QFTBasis only, got TEBDBasis"):
+        save_basis(tmp_path / "basis.json", basis)
+    assert not (tmp_path / "basis.json").exists()
 
 
 def test_dict_roundtrip_preserves_basis():

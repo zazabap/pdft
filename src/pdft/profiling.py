@@ -52,7 +52,7 @@ from .training.schedules import cosine_with_warmup as _cosine_with_warmup
 @dataclass
 class StepRecord:
     step: int
-    phase: str  # "compile" (first step JIT) | "warm" (the first of these compiles again) | "val"
+    phase: str  # "compile" (first step JIT) | "warm" | "val"
     wall_s: float
     loss: float | None = None
 
@@ -159,10 +159,10 @@ def profile_training(
     HLO trace at `trace_dir` (open with `tensorboard --logdir <dir>`).
 
     The first step's wall-clock is dominated by JIT compile and tagged
-    "compile"; subsequent steps are tagged "warm". The first "warm" step
-    compiles a second time (its inputs are committed to a device, another jit
-    signature), so leave it out of a timing as well. Val passes (when
-    `val_every > 0`) are tagged "val".
+    "compile"; subsequent steps are tagged "warm". The step is compiled once:
+    the tensors and the Adam moments are committed to `device` before the
+    first step, as the dataset is, so every "warm" record is a compiled
+    step. Val passes (when `val_every > 0`) are tagged "val".
     """
     if optimizer.lower() != "adam":
         raise NotImplementedError("profile_training currently supports optimizer='adam' only")
@@ -192,15 +192,24 @@ def profile_training(
         else:
             imgs = imgs[:needed]
 
+        # Everything the step takes is committed to the device before step 0:
+        # the dataset above, the tensors here and the Adam moments inside the
+        # stepper. A jitted function returns committed arrays as soon as one
+        # argument is committed, so tensors or moments left uncommitted would
+        # come back committed and step 1 would compile a second time, for the
+        # other placement. Committing only one of the two is not enough.
+        current = [jax.device_put(t, device) for t in basis.tensors]
+
         # The JIT'd Adam step train_basis_batched uses, at the optimizer's defaults.
         defaults = RiemannianAdam()
         adam_step = adam_stepper(
             mean_loss(basis, loss),
-            basis.tensors,
+            current,
             beta1=defaults.beta1,
             beta2=defaults.beta2,
             eps=defaults.eps,
             max_grad_norm=max_grad_norm,
+            device=device,
         )
 
         m_qb, n_qb = basis.m, basis.n
@@ -215,9 +224,8 @@ def profile_training(
             device=str(device),
             trace_dir=str(trace_dir) if trace_dir else None,
         )
-        current = [jnp.asarray(t) for t in basis.tensors]
         t_setup0 = time.perf_counter()
-        # Touch the moments / tensors once so allocation is realised.
+        # Touch the tensors once so allocation is realised.
         jax.block_until_ready(current[0])
         report.setup_s = time.perf_counter() - t_setup0
 
