@@ -58,6 +58,9 @@ out/
 # Benchmark outputs
 benchmarks/results/
 
+# Local datasets
+celeba/
+
 # Sphinx docs build output
 docs/_build/
 docs/api/generated/
