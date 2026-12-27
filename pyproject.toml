@@ -32,6 +32,7 @@ dev = [
     "pytest-cov>=4",
     "ruff>=0.6,<0.17",
     "numpy>=1.26",
+    "scipy>=1.11",
     "jaxtyping>=0.2",
     "matplotlib>=3.8",
 ]
