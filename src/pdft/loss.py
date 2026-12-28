@@ -51,8 +51,7 @@ class MSELoss:
 def topk_truncate(x: Array, k: int, *, rtol: float = 0.0) -> Array:
     """Keep the k coefficients with largest absolute value; zero the rest.
 
-    Mirror of upstream src/loss.jl:28-63. Basis-agnostic (no frequency
-    layout assumption).
+    Basis-agnostic (no frequency layout assumption).
 
     Parameters
     ----------
@@ -64,8 +63,10 @@ def topk_truncate(x: Array, k: int, *, rtol: float = 0.0) -> Array:
     rtol : float, optional
         Half-width of the band around the k-th largest magnitude inside which
         entries count as tied, as a fraction of that magnitude. Ties are
-        settled by position, the first in flattened order kept. The default 0
-        is upstream's rule: only exactly equal magnitudes tie.
+        settled by position, keeping the earliest entries in C (row-major)
+        flattened order (an intentional divergence from upstream's
+        column-major loop in ``loss.jl``). With the default ``0``, only
+        exactly equal magnitudes tie.
 
         A band is what makes the choice reproducible where magnitudes are
         equal by symmetry and so differ only by rounding. The Fourier
@@ -93,11 +94,12 @@ def topk_truncate(x: Array, k: int, *, rtol: float = 0.0) -> Array:
     # k-th largest magnitude: sort ascending, take index -k2 (i.e. k2-th from top)
     threshold = jnp.sort(flat)[-k2]
 
-    # Tiebreaking, expressed entirely in JAX ops so this composes with vmap
-    # (mirror of upstream src/loss.jl:52-60). Strictly-greater entries are
-    # always kept; among the entries equal to the threshold, keep just enough
-    # to reach k, in flattened-order. The `cumsum <= needed_from_ties`
-    # construction selects the FIRST `needed_from_ties` ties.
+    # Tiebreaking, expressed entirely in JAX ops so this composes with vmap.
+    # Strictly-greater entries are always kept; among entries equal to the
+    # threshold, keep just enough to reach k in C (row-major) flattened order
+    # (an intentional JAX-native choice; upstream loss.jl loops column-major).
+    # The `cumsum <= needed_from_ties` construction selects the FIRST
+    # `needed_from_ties` ties.
     if rtol:
         # A band around the threshold; none at a threshold that is not finite
         # (`rtol * inf - inf` would be NaN).
