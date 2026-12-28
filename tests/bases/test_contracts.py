@@ -19,7 +19,7 @@ import pytest
 
 import pdft
 from pdft.bases import bases_allclose, program_of, with_cp_phases
-from pdft.bases.block.block import BlockCode
+from pdft.bases.block import BlockCode
 from pdft.bases.core import _check_planes, _map_planes
 from pdft.circuit import GATE_KINDS, REGISTERS, is_compact_cp
 from pdft.circuit.builder import GATE_SHAPES

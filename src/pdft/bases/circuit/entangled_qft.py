@@ -10,11 +10,13 @@ ported.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 import jax
 
 from ...circuit.builder import (
     Gate,
+    check_qubits,
     compile_circuit,
     controlled_phase_diag,
     cp_gate,
@@ -22,12 +24,15 @@ from ...circuit.builder import (
     phase_list,
     select_last_n_cp_indices,
 )
+from ..core import CircuitBasis
+from ._shared import _seeded_phases
 from .qft import qft_gates
 
 Array = jax.Array
 
 
 __all__ = [
+    "EntangledQFTBasis",
     "entangled_qft_code",
     "entangled_qft_gates",
     "entanglement_gate",
@@ -120,3 +125,39 @@ def entangled_qft_code(
     )
     code, tensors = compile_circuit(gates, m, n, inverse=inverse)
     return code, tensors, n_entangle
+
+
+@dataclass(init=False)
+class EntangledQFTBasis(CircuitBasis):
+    """QFT with an entanglement layer on `min(m, n)` row/col qubit pairs, after it or before it.
+
+    Mirror of upstream src/basis.jl:280-500.
+    """
+
+    n_entangle: int
+
+    def __init__(
+        self,
+        m: int,
+        n: int,
+        tensors: Sequence[Array] | None = None,
+        entangle_phases: Sequence[float] | None = None,
+        entangle_position: str = "back",
+        code: object | None = None,
+        inv_code: object | None = None,
+        seed: int | None = None,
+    ):
+        """Mirror of `_init_circuit(::Type{EntangledQFTBasis}, ...)` from
+        ParametricDFT.jl/src/training.jl. A `seed` without `entangle_phases`
+        draws the phases, which breaks the symmetry-collapse where
+        `EntangledQFTBasis` initialises identically to `QFTBasis` when all
+        entanglement phases are zero.
+        """
+        check_qubits(m, n)
+        gates, self.n_entangle = entangled_qft_gates(
+            m,
+            n,
+            entangle_phases=_seeded_phases(entangle_phases, seed, min(m, n)),
+            entangle_position=entangle_position,
+        )
+        self._init(gates, m, n, tensors, code, inv_code)

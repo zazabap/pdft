@@ -38,8 +38,8 @@ import jax.numpy as jnp
 import numpy as np
 from jax import tree_util
 
-from ...circuit.builder import contract_circuit
-from ..core import BasisTransforms
+from ..circuit.builder import contract_circuit
+from .core import BasisTransforms
 
 Array = jax.Array
 
@@ -208,4 +208,4 @@ def _blockedbasis_unflatten(aux, leaves) -> BlockedBasis:
 tree_util.register_pytree_node(BlockedBasis, _blockedbasis_flatten, _blockedbasis_unflatten)
 
 
-__all__ = ["BlockedBasis"]
+__all__ = ["BlockCode", "BlockedBasis"]
