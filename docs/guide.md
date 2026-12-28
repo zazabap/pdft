@@ -138,8 +138,21 @@ off):
 
 They change how the gates are computed, not what: results agree with the
 contraction arithmetic of 0.3.0 to rounding, and the Julia parity tests pass
-with them on a CPU and a GPU. To get 0.3.0's numbers bit for bit on a CPU,
-turn both off on a basis, for instance one you saved:
+with them on a CPU and a GPU. Two further options are **opt-in** (off by
+default):
+
+- `slices_u4` applies dense two-qubit `U4` gates (`Rich`, `RealRich`,
+  `DCT4`, and `"u4"` `TEBD`/`MERA`) from the four slices of their two axes
+  instead of a contraction. On an RTX 5070 at 256x256 (`MSELoss`, 8 images,
+  double precision) it speeds up `RichBasis` and `DCT4("o4")` gradients by
+  about 3 times, at the cost of longer cold compilation (amortised by the
+  persistent compile cache).
+- `merge_ladders` folds consecutive `H` and `CRY` gates targeting the same
+  wire (the rotation ladders of a controlled `DCT4Basis`) into a single batched
+  2x2 pass over the image, analogous to `merge_diagonals`.
+
+To turn options on or off on a basis — for instance, to get 0.3.0's numbers
+bit for bit on a CPU — replace fields on `basis.code`:
 
 ```python
 from dataclasses import replace
