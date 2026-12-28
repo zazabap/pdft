@@ -278,3 +278,125 @@ def test_merged_diagonals_reach_the_image_once_per_run(options):
                 for equation in _equations(graph)
             )
             assert products == expected, (name, inverse)
+
+
+OPT_IN_ARITHMETICS = (
+    {"slices_u4": True},
+    {"merge_ladders": True},
+    {"slices_u4": True, "merge_ladders": True},
+)
+
+
+@pytest.mark.parametrize("options", OPT_IN_ARITHMETICS, ids=arithmetic_id)
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: pdft.DCT4Basis(3, 2, parametrization="controlled"),
+        lambda: pdft.DCT4Basis(2, 2, parametrization="o4"),
+        lambda: pdft.RichBasis(3, 2),
+        lambda: pdft.TEBDBasis(2, 2, seed=1, parametrization="u4"),
+        lambda: pdft.QFTBasis(2, 2),
+    ],
+    ids=["dct4_ctl", "dct4_o4", "rich", "tebd_u4", "qft"],
+)
+def test_opt_in_arithmetics_match_default_forward_inverse_and_grad(make, options):
+    """``slices_u4`` and ``merge_ladders`` agree with the default arithmetic on
+    forward, inverse, single/double precision, and gradients — even at generic
+    non-commuting, non-unitary tensors."""
+    basis = make()
+    program = basis.program
+    rng = np.random.default_rng(17)
+    tensors = [
+        jnp.asarray(complex_normal(rng, GATE_SHAPES[kind])) for kind, _ in program.sorted_steps
+    ]
+    x = jnp.asarray(complex_normal(rng, (3, 2**program.m, 2**program.n)))
+
+    for inverse in (False, True):
+        ref = apply_program(program, tensors, x, inverse=inverse)
+        got = apply_program(program, tensors, x, inverse=inverse, **options)
+        np.testing.assert_allclose(got, ref, rtol=1e-12, atol=1e-12)
+
+        got_sp = apply_program(
+            program, tensors, x.astype(jnp.complex64), inverse=inverse, **options
+        )
+        assert got_sp.dtype == jnp.complex64
+        np.testing.assert_allclose(got_sp, ref.astype(jnp.complex64), rtol=1e-5, atol=1e-5)
+
+        def loss_fn(ts, opts):
+            out = apply_program(program, ts, x, inverse=inverse, **opts)
+            return jnp.mean(jnp.sum(jnp.abs(out), axis=(-2, -1)))
+
+        g_ref = jax.grad(loss_fn)(tensors, {})
+        g_got = jax.grad(loss_fn)(tensors, options)
+        for a, b in zip(g_got, g_ref):
+            np.testing.assert_allclose(a, b, rtol=1e-11, atol=1e-11)
+
+
+def test_merge_ladders_handles_single_gates_trailing_ladders_and_repeated_controls():
+    """Covers edge paths in ``_walk``/``_flush_ladder``: a single ``H`` or ``CRY``
+    (length-1 flush), back-to-back ladders on different targets, a ladder after a
+    ``CP`` run, a trailing ladder at the end of the circuit, and repeated controls."""
+    rng = np.random.default_rng(19)
+    gates = [
+        cp_gate(1, 2, 0.4),
+        Gate(kind="H", qubits=(1,), tensor=HADAMARD, phase=0.0),
+        Gate(kind="CRY", qubits=(2, 1), tensor=HADAMARD, phase=0.0),
+        Gate(kind="CRY", qubits=(3, 1), tensor=HADAMARD, phase=0.0),
+        Gate(kind="CRY", qubits=(2, 1), tensor=HADAMARD, phase=0.0),  # repeated control
+        Gate(kind="CRY", qubits=(1, 2), tensor=HADAMARD, phase=0.0),  # single CRY on wire 2
+        Gate(kind="H", qubits=(3,), tensor=HADAMARD, phase=0.0),  # single H on wire 3
+        Gate(kind="U4", qubits=(3, 1), tensor=HADAMARD.reshape(2, 2) @ HADAMARD, phase=0.0),
+    ]
+    # Replace dummy U4 tensor with proper (2, 2, 2, 2) random tensor.
+    gates[-1]["tensor"] = jnp.asarray(complex_normal(rng, (2, 2, 2, 2)))
+    # Add a trailing ladder at the end of the circuit (exercises post-loop flush).
+    gates.extend(
+        [
+            Gate(kind="H", qubits=(2,), tensor=HADAMARD, phase=0.0),
+            Gate(kind="CRY", qubits=(1, 2), tensor=HADAMARD, phase=0.0),
+        ]
+    )
+    program, _ = compile_program(gates, 2, 1)
+    tensors = [
+        jnp.asarray(complex_normal(rng, GATE_SHAPES[kind])) for kind, _ in program.sorted_steps
+    ]
+    x = jnp.asarray(complex_normal(rng, (2, 4, 2)))
+    for inverse in (False, True):
+        ref = apply_program(program, tensors, x, inverse=inverse)
+        got = apply_program(
+            program, tensors, x, inverse=inverse, merge_ladders=True, slices_u4=True
+        )
+        np.testing.assert_allclose(got, ref, rtol=1e-12, atol=1e-12)
+
+
+def test_slices_u4_eliminates_dot_general_on_u4_gates():
+    basis = pdft.RichBasis(m=2, n=2)
+    x = complex_image((4, 4), seed=9)
+    for name, graph in _graphs(basis.program, basis.tensors, x, slices_u4=False).items():
+        assert "dot_general" in _primitives(graph), name
+    for name, graph in _graphs(basis.program, basis.tensors, x, slices_u4=True).items():
+        assert "dot_general" not in _primitives(graph), name
+
+
+def test_merge_ladders_touches_the_image_once_per_ladder():
+    """On a 5-qubit image with a 4-qubit ladder (1 H + 3 CRY targeting wire 1),
+    ``merge_ladders=True`` produces a single full-image ``stack`` instead of
+    four, in both directions."""
+    gates = [
+        Gate(kind="H", qubits=(1,), tensor=HADAMARD, phase=0.0),
+        Gate(kind="CRY", qubits=(2, 1), tensor=HADAMARD, phase=0.0),
+        Gate(kind="CRY", qubits=(3, 1), tensor=HADAMARD, phase=0.0),
+        Gate(kind="CRY", qubits=(4, 1), tensor=HADAMARD, phase=0.0),
+    ]
+    program, tensors = compile_program(gates, 3, 2)
+    x = complex_image((8, 4), seed=11)
+    for inverse in (False, True):
+        for merged, expected in ((False, 4), (True, 1)):
+            for name, graph in _graphs(
+                program, tensors, x, inverse=inverse, merge_ladders=merged
+            ).items():
+                full_stacks = sum(
+                    eq.primitive.name == "stack" and eq.outvars[0].aval.shape == (2,) * 5
+                    for eq in _equations(graph)
+                )
+                assert full_stacks == expected, (name, inverse, merged)

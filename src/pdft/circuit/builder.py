@@ -307,6 +307,103 @@ def _one_qubit(pic: Array, ax: int, T: Array, inverse: bool, slices: bool) -> Ar
     return jnp.moveaxis(out, 0, ax)
 
 
+def _two_qubit(pic: Array, axes: list[int], T: Array, inverse: bool, slices_u4: bool) -> Array:
+    """Apply the dense two-qubit gate ``T[oc, ot, ic, it]`` to ``axes`` of ``pic``.
+
+    With ``slices_u4=True``, computes the four output slices of the two axes as
+    explicit scalar combinations of the four input slices (no ``dot_general``
+    contraction or ``moveaxis``). Otherwise contracts the input (or output, for
+    ``inverse``) legs with ``precision="highest"`` and moves the resulting axes
+    into place.
+    """
+    if slices_u4:
+        U = jnp.transpose(T, (2, 3, 0, 1)) if inverse else T
+        if axes[0] > axes[1]:
+            U = jnp.transpose(U, (1, 0, 3, 2))
+        lo, hi = sorted(axes)
+        p00 = jnp.take(jnp.take(pic, 0, axis=hi), 0, axis=lo)
+        p01 = jnp.take(jnp.take(pic, 1, axis=hi), 0, axis=lo)
+        p10 = jnp.take(jnp.take(pic, 0, axis=hi), 1, axis=lo)
+        p11 = jnp.take(jnp.take(pic, 1, axis=hi), 1, axis=lo)
+
+        def out_ij(o: int, p: int) -> Array:
+            return (
+                U[o, p, 0, 0] * p00
+                + U[o, p, 0, 1] * p01
+                + U[o, p, 1, 0] * p10
+                + U[o, p, 1, 1] * p11
+            )
+
+        return jnp.stack(
+            [
+                jnp.stack([out_ij(0, 0), out_ij(1, 0)], axis=lo),
+                jnp.stack([out_ij(0, 1), out_ij(1, 1)], axis=lo),
+            ],
+            axis=hi,
+        )
+    legs = [0, 1] if inverse else [2, 3]
+    out = jnp.tensordot(T, pic, axes=[legs, axes], precision="highest")
+    return jnp.moveaxis(out, [0, 1], axes)
+
+
+def _matmul_2x2_fields(A: Array, B: Array) -> Array:
+    """Multiply two ``(2, 2, *broadcast)`` 2x2 matrix fields along their leading axes."""
+    a00, a01, a10, a11 = A[0, 0], A[0, 1], A[1, 0], A[1, 1]
+    b00, b01, b10, b11 = B[0, 0], B[0, 1], B[1, 0], B[1, 1]
+    return jnp.stack(
+        [
+            jnp.stack([a00 * b00 + a01 * b10, a00 * b01 + a01 * b11], axis=0),
+            jnp.stack([a10 * b00 + a11 * b10, a10 * b01 + a11 * b11], axis=0),
+        ],
+        axis=0,
+    )
+
+
+def _apply_cry(pic: Array, ax_c: int, ax_t: int, T: Array, inverse: bool, slices: bool) -> Array:
+    """Apply the controlled-rotation block ``T`` to ``ax_t`` where ``ax_c`` is 1."""
+    passed = jnp.take(pic, 0, axis=ax_c)
+    rotated = jnp.take(pic, 1, axis=ax_c)
+    rotated = _one_qubit(rotated, ax_t if ax_t < ax_c else ax_t - 1, T, inverse, slices)
+    return jnp.stack([passed, rotated], axis=ax_c)
+
+
+def _flush_ladder(
+    pic: Array,
+    ax_t: int,
+    ladder: list[tuple[int | None, Array]],
+    inverse: bool,
+    slices: bool,
+) -> Array:
+    """Apply a consecutive run of ``H(ax_t)`` / ``CRY(ax_c -> ax_t)`` gates to ``pic``.
+
+    A single gate uses ``_one_qubit`` / ``_apply_cry`` directly. A run of two
+    or more collapses into one batched ``(2, 2, *control_axes)`` matrix field
+    (exact even for non-commuting 2x2 gates) and touches ``pic`` once.
+    """
+    if len(ladder) == 1:
+        ax_c, T = ladder[0]
+        if ax_c is None:
+            return _one_qubit(pic, ax_t, T, inverse, slices)
+        return _apply_cry(pic, ax_c, ax_t, T, inverse, slices)
+
+    out_ndim = pic.ndim - 1
+    dtype = jnp.result_type(pic, *(T for _, T in ladder))
+    eye2 = jnp.eye(2, dtype=dtype)
+    M = None
+    for ax_c, T in ladder:
+        U = (T.T if inverse else T).astype(dtype)
+        if ax_c is None:
+            factor = U.reshape((2, 2) + (1,) * out_ndim)
+        else:
+            c_pos = ax_c if ax_c < ax_t else ax_c - 1
+            shape = [2, 2] + [1] * out_ndim
+            shape[2 + c_pos] = 2
+            factor = jnp.stack([eye2, U], axis=-1).reshape(shape)
+        M = factor if M is None else _matmul_2x2_fields(factor, M)
+    a, b = jnp.take(pic, 0, axis=ax_t), jnp.take(pic, 1, axis=ax_t)
+    return jnp.stack([M[0, 0] * a + M[0, 1] * b, M[1, 0] * a + M[1, 1] * b], axis=ax_t)
+
+
 def _walk(code: CircuitCode, tensors: tuple, pic: Array, lead: int = 0) -> Array:
     """Apply ``code`` to ``pic`` one gate at a time.
 
@@ -317,7 +414,8 @@ def _walk(code: CircuitCode, tensors: tuple, pic: Array, lead: int = 0) -> Array
     tensors to make it the adjoint, as Julia's
     ``inverse_code(conj.(tensors)...)`` does. ``slices`` is the arithmetic of
     the one-qubit gates and of the rotated half of a ``CRY`` gate, see
-    ``_one_qubit``.
+    ``_one_qubit``; ``slices_u4`` is the sliced two-qubit arithmetic for dense
+    ``U4`` gates, see ``_two_qubit``.
 
     ``merge_diagonals`` multiplies each run of consecutive ``CP`` gates into
     one diagonal before it reaches the image: the image is multiplied once
@@ -330,15 +428,39 @@ def _walk(code: CircuitCode, tensors: tuple, pic: Array, lead: int = 0) -> Array
     same; the products are taken in another order, so the low bits are not.
     The diagonal is formed in the precision the image and the gates promote
     to, as the gate-by-gate products are.
+
+    ``merge_ladders`` does the same for runs of ``H`` and ``CRY`` gates
+    sharing the same target wire (such as the rotation ladders of a
+    controlled ``DCT4Basis``): the run is folded into a single batched
+    ``(2, 2)`` matrix field over its control wires before touching the image
+    once. Unlike ``merge_diagonals``, the factors are multiplied in execution
+    order, so the collapse is exact even for non-commuting 2x2 gates.
     """
     program, inverse, slices = code.program, code.inverse, code.slices
+    slices_u4, merge_ladders = code.slices_u4, code.merge_ladders
     m, n = program.m, program.n
-    diagonal = None  # the gates of the current run, multiplied together
+    diagonal = None  # the gates of the current CP run, multiplied together
+    ladder_ax: int | None = None
+    ladder: list[tuple[int | None, Array]] = []
     order = range(len(program.steps))
     for i in reversed(order) if inverse else order:
         kind, qubits = program.steps[i]
         T = tensors[program.slot[i]]
         axes = [lead + _axis_of_qubit(q, m, n) for q in qubits]
+        if merge_ladders and kind in ("H", "CRY"):
+            ax_t = axes[0] if kind == "H" else axes[1]
+            ax_c = None if kind == "H" else axes[0]
+            if diagonal is not None:
+                pic, diagonal = pic * diagonal, None
+            if ladder and ladder_ax != ax_t:
+                pic = _flush_ladder(pic, ladder_ax, ladder, inverse, slices)
+                ladder = []
+            ladder_ax = ax_t
+            ladder.append((ax_c, T))
+            continue
+        if ladder:
+            pic = _flush_ladder(pic, ladder_ax, ladder, inverse, slices)
+            ladder, ladder_ax = [], None
         if kind == "CP":
             # T[c, t] is the diagonal of the gate, broadcast onto its two wires.
             # A reshape puts T's first axis on the lower-numbered axis, so T is
@@ -358,23 +480,13 @@ def _walk(code: CircuitCode, tensors: tuple, pic: Array, lead: int = 0) -> Array
         if kind == "H":
             pic = _one_qubit(pic, axes[0], T, inverse, slices)
         elif kind == "U4":
-            # T[oc, ot, ic, it]: forward contracts the input legs, inverse the
-            # output legs (the transpose; the caller conjugates).
-            legs = [0, 1] if inverse else [2, 3]
-            pic = jnp.tensordot(T, pic, axes=[legs, axes], precision="highest")
-            pic = jnp.moveaxis(pic, [0, 1], axes)
+            pic = _two_qubit(pic, axes, T, inverse, slices_u4)
         elif kind == "CRY":
-            # A (2, 2) block applied to the target where the control is 1 and
-            # nothing where it is 0. Slicing the control axis touches half the
-            # amplitudes, instead of rotating everything and masking half away.
-            ax_c, ax_t = axes
-            passed = jnp.take(pic, 0, axis=ax_c)
-            rotated = jnp.take(pic, 1, axis=ax_c)
-            # the target's axis once the control axis is sliced out
-            rotated = _one_qubit(rotated, ax_t if ax_t < ax_c else ax_t - 1, T, inverse, slices)
-            pic = jnp.stack([passed, rotated], axis=ax_c)
+            pic = _apply_cry(pic, axes[0], axes[1], T, inverse, slices)
         else:
             raise AssertionError(f"unknown gate kind: {kind}")
+    if ladder:
+        pic = _flush_ladder(pic, ladder_ax, ladder, inverse, slices)
     return pic if diagonal is None else pic * diagonal
 
 
@@ -392,12 +504,17 @@ class CircuitCode:
     bases with the same circuit and arithmetic share one compiled applier and
     have equal pytree structures.
 
-    Two options change the arithmetic and not the operator, and both are on
-    by default: ``slices`` computes the one-qubit gates without a contraction
+    Four options change the arithmetic and not the operator. Two are on by
+    default: ``slices`` computes the one-qubit gates without a contraction
     (see ``_one_qubit``), and ``merge_diagonals`` applies each run of ``CP``
-    gates as one diagonal (see ``_walk``). With both off a code runs the
-    arithmetic of pdft 0.3.0, and on a CPU gives its numbers bit for bit. To
-    get that on a basis, construct it with
+    gates as one diagonal (see ``_walk``). Two are opt-in (off by default):
+    ``slices_u4`` applies dense ``U4`` gates from the four slices of their two
+    axes (faster on GPUs at the cost of longer cold compilation, see
+    ``_two_qubit``), and ``merge_ladders`` folds runs of ``H`` / ``CRY`` gates
+    sharing one target wire into a single batched 2x2 pass (see ``_walk``).
+
+    With all options off a code runs the arithmetic of pdft 0.3.0, and on a CPU
+    gives its numbers bit for bit. To get that on a basis, construct it with
     ``code=dataclasses.replace(basis.code, slices=False, merge_diagonals=False)``
     (for a ``BlockedBasis``, construct its inner basis so); the inverse code
     follows.
@@ -407,6 +524,8 @@ class CircuitCode:
     inverse: bool = False
     slices: bool = True
     merge_diagonals: bool = True
+    slices_u4: bool = False
+    merge_ladders: bool = False
 
     def __call__(self, *operands: Array) -> Array:
         *tensors, pic = operands
@@ -422,7 +541,8 @@ def apply_program(
     working precision follows the image: complex64 for a float32 or complex64
     image, complex128 otherwise, and the tensors are cast to it. For the
     adjoint pass conjugated tensors with ``inverse=True``. ``arithmetic``
-    takes the options of ``CircuitCode`` (``slices``, ``merge_diagonals``).
+    takes the options of ``CircuitCode`` (``slices``, ``merge_diagonals``,
+    ``slices_u4``, ``merge_ladders``).
 
     ``apply_circuit`` and ``contract_circuit`` are the single-image entry
     points the bases use; this is the same walk with batch axes and with the

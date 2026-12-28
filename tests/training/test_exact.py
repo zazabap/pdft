@@ -624,12 +624,42 @@ def test_the_gate_step_keeps_the_bases_arithmetic(monkeypatch) -> None:
     monkeypatch.setattr(exact, "apply_program", recording)
     default = pdft.QFTBasis(m=2, n=2)
     contraction = dataclasses.replace(default.code, slices=False, merge_diagonals=False)
+    opt_in = dataclasses.replace(default.code, slices_u4=True, merge_ladders=True)
     images = _images(np.random.default_rng(43), 2, 2, 2)
-    for basis, on in ((pdft.QFTBasis(m=2, n=2, code=contraction), False), (default, True)):
+    cases = (
+        (
+            pdft.QFTBasis(m=2, n=2, code=contraction),
+            {
+                "slices": False,
+                "merge_diagonals": False,
+                "slices_u4": False,
+                "merge_ladders": False,
+            },
+        ),
+        (
+            default,
+            {
+                "slices": True,
+                "merge_diagonals": True,
+                "slices_u4": False,
+                "merge_ladders": False,
+            },
+        ),
+        (
+            pdft.QFTBasis(m=2, n=2, code=opt_in),
+            {
+                "slices": True,
+                "merge_diagonals": True,
+                "slices_u4": True,
+                "merge_ladders": True,
+            },
+        ),
+    )
+    for basis, expected in cases:
         used.clear()
         train_basis_exact(basis, dataset=images, k=3, sweeps=1)
         assert used
-        assert all(a == {"slices": on, "merge_diagonals": on} for a in used)
+        assert all(a == expected for a in used)
 
 
 def test_each_update_is_told_the_size_of_its_blocks_m(gate_steps: list, monkeypatch) -> None:
