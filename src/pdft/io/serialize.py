@@ -224,9 +224,3 @@ def load_basis(path: str | Path) -> QFTBasis:
     with p.open("r") as f:
         d: dict[str, Any] = json.load(f)
     return dict_to_basis(d)
-
-
-# Deprecated private alias for the now-public format_float_julia_like.
-# Kept for one release so external code (notably the pdft-benchmarks repo)
-# does not break atomically. Remove in v0.3.0.
-_format_float_julia_like = format_float_julia_like

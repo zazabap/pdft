@@ -107,9 +107,14 @@ class BasisTransforms:
         return self._apply([jnp.conj(t) for t in self.tensors], self.inv_code, self.m, self.n, pic)
 
 
+def _valid_plane_shape(shape: tuple[int, ...], image_size: tuple[int, int]) -> bool:
+    """True when ``shape`` is ``(H, W)`` or ``(C, H, W)`` matching ``image_size``."""
+    return len(shape) in (2, 3) and tuple(shape[-2:]) == tuple(image_size)
+
+
 def _check_planes(x, image_size: tuple[int, int], name: str = "image") -> None:
     """Refuse ``x`` unless it is an image of ``image_size`` or a stack of channel planes of one, ``(C, H, W)``."""
-    if x.ndim not in (2, 3) or tuple(x.shape[-2:]) != tuple(image_size):
+    if not _valid_plane_shape(tuple(x.shape), image_size):
         h, w = image_size
         raise ValueError(f"{name} has shape {tuple(x.shape)}, expected ({h}, {w}) or (C, {h}, {w})")
 

@@ -27,7 +27,7 @@ from pathlib import Path
 import jax.numpy as jnp
 import numpy as np
 
-from ..bases.core import _check_planes, _map_planes
+from ..bases.core import _check_planes, _map_planes, _valid_plane_shape
 from ..io.serialize import basis_hash
 
 _VERSION = "1.0"  # upstream's schema: one plane
@@ -128,8 +128,7 @@ def recover(basis, compressed: CompressedImage, *, verify_hash: bool = True) -> 
             raise ValueError(
                 f"Basis hash mismatch. Compressed: {compressed.basis_hash}, basis: {expected}"
             )
-    size = tuple(compressed.original_size)
-    if len(size) not in (2, 3) or size[-2:] != tuple(basis.image_size):
+    if not _valid_plane_shape(tuple(compressed.original_size), basis.image_size):
         raise ValueError(
             f"Compressed size {compressed.original_size} does not match basis size {basis.image_size}"
         )

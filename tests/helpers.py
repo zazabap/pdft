@@ -101,6 +101,14 @@ def complex_image(shape, seed: int = 0) -> Array:
     return jnp.asarray(complex_normal(np.random.default_rng(seed), shape))
 
 
+def colour_planes(basis, rng: np.random.Generator | int = 0) -> Array:
+    """A random RGB image of ``basis.image_size`` converted to three YCbCr planes ``(3, H, W)``."""
+    from pdft.color import YCBCR
+
+    gen = np.random.default_rng(rng) if isinstance(rng, int) else rng
+    return YCBCR.to_planes(gen.random(basis.image_size + (3,)))
+
+
 def random_unitary(rng: np.random.Generator, d: int, *, real: bool = False) -> np.ndarray:
     """A ``d x d`` unitary with no symmetry, orthogonal when ``real``."""
     a = rng.normal(size=(d, d))

@@ -54,6 +54,10 @@ coverage.xml
 # Example outputs
 out/
 /out/
+examples/out/
+
+# Local scratch / notes
+docs/discussion/
 
 # Benchmark outputs
 benchmarks/results/
