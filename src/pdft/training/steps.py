@@ -119,8 +119,9 @@ def train_basis_steps(
     -----
     The draw, per step and from one ``np.random.default_rng(seed)``, is the
     batch (``choice`` over the dataset, without replacement within a batch)
-    and then its masks (``random(batch.shape) < rate``, one mask per image
-    over its pixels; the channels of a colour image share it). That order is
+    and then its masks (``random(batch.shape[:1] + batch.shape[-2:]) < rate``,
+    one mask per image over its pixels; the channels of a colour image share
+    it). That order is
     the completion paper's, so a seed names the same batches and masks as it
     does there.
 

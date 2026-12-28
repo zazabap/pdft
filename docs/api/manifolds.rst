@@ -3,7 +3,7 @@ Manifolds
 
 .. currentmodule:: pdft.manifolds
 
-The manifold geometry used by the optimizers: projections, retractions and batched linear algebra over stacked gate tensors.
+The manifold geometry used by the optimizers: projections, retractions and batched linear algebra over stacked gate tensors. :func:`classify_manifold` reads a tensor's manifold off its values: :class:`UnitaryManifold`, :class:`Unitary2qManifold` or :class:`PhaseManifold`. :class:`EuclideanManifold` is what the flat parameter views name. The two orthogonal manifolds are for callers that want an explicit ``O(d)`` constraint; nothing in the package selects them.
 
 .. automodule:: pdft.manifolds
    :no-members:

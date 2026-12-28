@@ -3,7 +3,7 @@ Circuit machinery
 
 .. currentmodule:: pdft.circuit
 
-Turns a Yao-style gate list into a program and applies it to an image one gate at a time; every basis with the same program shares one compiled applier. Every basis uses it.
+Turns a Yao-style gate list into a program and applies it to an image one gate at a time; bases with the same program and arithmetic share one compiled applier. Every basis uses it. A gate is one of five kinds (``GATE_KINDS``): a one-qubit gate (``"H"``), a controlled phase in compact form (``"CP"``), a dense two-qubit gate (``"U4"``), a 2x2 block applied where a control is 1 (``"CRY"``), and a fixed CNOT that stores no tensor (``"CX"``). :class:`CircuitCode` holds the arithmetic as four options, which change how a circuit is computed and not what it computes: ``slices`` and ``merge_diagonals``, on by default, and ``slices_u4`` and ``merge_ladders``, off by default.
 
 .. automodule:: pdft.circuit
    :no-members:

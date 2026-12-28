@@ -61,11 +61,12 @@ def adam_stepper(
     ``ParameterView`` reads, and ``batch`` is whatever the objective takes
     (an array, or a tuple of arrays).
 
-    The moment buffers are made once, at zero, and kept between calls, so
-    they accumulate over the whole run as in Julia; a per-batch
-    ``optimize(max_iter=1)`` would zero them on every batch. ``lr`` and
-    ``step_number`` are plain numbers: they reach the compiled step as traced
-    arrays, so a schedule does not recompile it.
+    The moment buffers are made once, at zero, and kept between calls so they
+    accumulate over the whole run (an intentional divergence from upstream
+    ``training.jl``, which constructs a fresh optimizer per batch and resets
+    moments each step). ``lr`` and ``step_number`` are plain numbers: they
+    reach the compiled step as traced arrays, so a schedule does not
+    recompile it.
 
     ``device`` commits the moment buffers to a device, for a caller whose
     tensors and batches are committed to it (``jax.device_put``). A jitted
@@ -124,9 +125,9 @@ def _build_jit_adam_step(
     hyperparameters are compile-time constants.
 
     The Adam moment buffers (``m``, ``v``) are passed in/out so the caller
-    persists them across steps — this is the corrected behaviour matching
-    Julia's ``ParametricDFT.jl``: moments accumulate across the whole training
-    run rather than being re-zeroed every batch.
+    persists them across steps rather than re-zeroing them every batch (an
+    intentional divergence from upstream ``ParametricDFT.jl``'s per-batch
+    optimizer construction in ``training.jl``).
     """
     val_grad_fn = jax.value_and_grad(objective, argnums=0)
 

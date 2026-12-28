@@ -7,7 +7,7 @@ transforms, the parameter count, and the JAX pytree whose leaves are the
 tensors. A concrete basis adds only how its gates are emitted.
 
 This module imports nothing from ``pdft.bases.circuit``, which is what lets
-the family modules there and ``pdft.bases.base`` both build on it.
+the concrete family modules there and ``pdft.bases.block`` both build on it.
 """
 
 from __future__ import annotations

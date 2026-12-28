@@ -142,7 +142,12 @@ def phase_gate(parametrization: str) -> Callable[[int, int, float], Gate]:
 
 
 cp_gate = phase_gate("cp")
+cp_gate.__name__ = "cp_gate"
+cp_gate.__doc__ = """Construct a compact controlled-phase ``Gate`` (kind ``"CP"``) on ``(q_ctrl, q_tgt)`` with angle ``phi``."""
+
 u4_gate = phase_gate("u4")
+u4_gate.__name__ = "u4_gate"
+u4_gate.__doc__ = """Construct a dense controlled-phase ``Gate`` (kind ``"U4"``) on ``(q_ctrl, q_tgt)`` with angle ``phi``."""
 
 
 def check_qubits(m: int, n: int) -> None:

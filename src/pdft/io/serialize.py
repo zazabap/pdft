@@ -64,8 +64,8 @@ def format_float_julia_like(x) -> str:
         1.5e-07        1.5e-7         ← Julia drops leading zero in exponent
 
     We produce Julia's form by post-processing Python's `repr`. Used by
-    JSON serialization (basis_to_dict) and by external benchmark code that
-    needs to write Julia-byte-compatible numeric strings.
+    `basis_hash` and by external benchmark code that needs to write
+    Julia-byte-compatible numeric strings.
     """
     # np.float64 reprs as 'np.float64(1.5)'; cast to Python float so repr
     # yields the bare decimal form that Julia uses too.
@@ -148,7 +148,9 @@ def basis_to_dict(basis: QFTBasis) -> dict:
 def dict_to_basis(d: dict) -> QFTBasis:
     """Inverse of `basis_to_dict`. Verifies hash match; warns (not raises) on mismatch.
 
-    Mirror of upstream src/serialization.jl:569 / 285-323.
+    Mirror of upstream src/serialization.jl:569 / 285-323. The JSON schema
+    stores ``m``, ``n`` and the complex128 tensor values only, so the
+    reconstructed basis uses the default ``CircuitCode`` arithmetic options.
     """
     if d.get("type") != "QFTBasis":
         raise ValueError(
@@ -210,7 +212,7 @@ def dict_to_basis(d: dict) -> QFTBasis:
 
 
 def save_basis(path: str | Path, basis: QFTBasis) -> Path:
-    """Write basis to a JSON file. Mirror of upstream src/serialization.jl:100-106."""
+    """Write a ``QFTBasis`` to a JSON file (tensors and shape only; ``CircuitCode`` options are not persisted)."""
     p = Path(path)
     d = basis_to_dict(basis)
     with p.open("w") as f:
@@ -219,7 +221,7 @@ def save_basis(path: str | Path, basis: QFTBasis) -> Path:
 
 
 def load_basis(path: str | Path) -> QFTBasis:
-    """Read basis from a JSON file. Mirror of upstream src/serialization.jl:247-278."""
+    """Read a ``QFTBasis`` from a JSON file with default ``CircuitCode`` options and complex128 tensors."""
     p = Path(path)
     with p.open("r") as f:
         d: dict[str, Any] = json.load(f)

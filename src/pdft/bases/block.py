@@ -24,7 +24,7 @@ axes, vmaps the inner code over the block-index dims, and permutes back.
 Yao little-endian convention preserved: block-index qubits are the
 HIGHER-numbered qubits per dimension (qubits m_inner+1..m_outer for rows),
 which correspond to LOW-INDEXED axes [0..block_log_m) in the (2,)^(m+n)
-tensor layout, the same convention as `pdft.circuit.builder._axis_of_qubit`.
+tensor layout, the same convention as `pdft.circuit.apply._axis_of_qubit`.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ class BlockCode:
     """``code(*tensors, image)`` of a blocked basis: the inner code on every block.
 
     The image has the outer ``(2,) * (m_outer + n_outer)`` layout (Yao
-    little-endian, see ``pdft.circuit.builder._axis_of_qubit``):
+    little-endian, see ``pdft.circuit.apply._axis_of_qubit``):
 
         [0..block_log_m)               block-index ROW qubits (msbs)
         [block_log_m..m_outer)         within-block ROW qubits (lsbs)
