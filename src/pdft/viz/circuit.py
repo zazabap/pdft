@@ -17,17 +17,28 @@ import numpy as np
 
 from ._figure import require_matplotlib, save
 
-# Colour palette chosen for readability on white backgrounds and colour-vision
-# friendliness (Okabe-Ito / Tailwind-inspired).
+# Restrained academic palette: dark slate ink for standard gates, one muted
+# steel-blue accent for parametric 2-qubit gates, and one warm accent reserved
+# for cross-register entanglement. Gate kinds are distinguished primarily by
+# shape and label rather than many bright colours.
+_INK = "#1E293B"
+_MUTED = "#64748B"
+_WIRE = "#CBD5E1"
+_BLUE_FILL = "#EBF2F8"
+_BLUE_EDGE = "#2B5B84"
+_WARM_FILL = "#FEF3C7"
+_WARM_EDGE = "#B45309"
+
+# style_key -> (facecolor, edgecolor, textcolor, line_color, legend_label)
 _STYLE = {
-    "H": ("#2B6CB0", "#FFFFFF", "1-qubit (H / U2)"),
-    "Ry": ("#0D9488", "#FFFFFF", "1-qubit rotation (Ry)"),
-    "CP": ("#D97706", "#FFFFFF", "Controlled phase (CP)"),
-    "CP_entangle": ("#C026D3", "#FFFFFF", "Entangling CP (row–col)"),
-    "CRY": ("#0F766E", "#FFFFFF", "Controlled rotation (CRY)"),
-    "CX": ("#7C3AED", "#FFFFFF", "CNOT (CX)"),
-    "U4": ("#4338CA", "#FFFFFF", "Dense 2-qubit (U4 / O4)"),
-    "I": ("#E2E8F0", "#475569", "Identity gate"),
+    "H": ("#FFFFFF", _INK, _INK, _INK, "1-qubit (H / Ry / U2)"),
+    "Ry": ("#F1F5F9", _INK, _INK, _INK, "1-qubit (H / Ry / U2)"),
+    "CP": (_BLUE_FILL, _BLUE_EDGE, _BLUE_EDGE, _BLUE_EDGE, "Controlled phase (CP)"),
+    "CP_entangle": (_WARM_FILL, _WARM_EDGE, _WARM_EDGE, _WARM_EDGE, "Entangling CP (row–col)"),
+    "CRY": (_BLUE_FILL, _BLUE_EDGE, _BLUE_EDGE, _BLUE_EDGE, "Controlled rotation (CRY)"),
+    "CX": ("#FFFFFF", _INK, _INK, _INK, "CNOT (CX)"),
+    "U4": (_BLUE_FILL, _BLUE_EDGE, _BLUE_EDGE, _BLUE_EDGE, "Dense 2-qubit (U4 / O4)"),
+    "I": ("#F8FAFC", "#94A3B8", _MUTED, "#94A3B8", "Identity gate"),
 }
 
 _HADAMARD_NP = np.array([[1.0, 1.0], [1.0, -1.0]], dtype=np.complex128) / np.sqrt(2.0)
@@ -306,7 +317,7 @@ def plot_circuit(
         ]
         vmax = max(drifts, default=0.0)
         drift_norm = mcolors.Normalize(vmin=0.0, vmax=vmax if vmax > 0.0 else 1.0)
-        drift_cmap = plt.get_cmap("YlOrRd")
+        drift_cmap = plt.get_cmap("Blues")
 
     created_fig = ax is None
     if created_fig:
@@ -337,7 +348,7 @@ def plot_circuit(
         )
 
     counts: dict[str, int] = {}
-    styles_seen: list[str] = []
+    legend_seen: dict[str, tuple[str, str]] = {}
     any_frozen = False
 
     for step_idx, ((kind, qubits), col) in enumerate(zip(program.steps, columns)):
@@ -348,10 +359,10 @@ def plot_circuit(
         any_frozen = any_frozen or is_frozen
 
         style_key, label = _classify_gate(kind, qubits, tensor, program.m)
-        if style_key not in styles_seen:
-            styles_seen.append(style_key)
+        base_face, base_edge, base_text, base_line, legend_label = _STYLE[style_key]
+        if legend_label not in legend_seen:
+            legend_seen[legend_label] = (base_face, base_edge)
 
-        base_face, base_text, _ = _STYLE[style_key]
         if drifts is not None:
             rgba = drift_cmap(drift_norm(drifts[slot]))
             facecolor = rgba
@@ -360,9 +371,9 @@ def plot_circuit(
             line_color = "#475569" if drifts[slot] == 0.0 else rgba
         else:
             facecolor = base_face
-            edgecolor = "#334155" if style_key == "I" or is_frozen else base_face
+            edgecolor = base_edge
             textcolor = base_text
-            line_color = "#64748B" if style_key == "I" else base_face
+            line_color = base_line
 
         ys = [q - 1 for q in qubits]
         if len(ys) == 1:
@@ -397,8 +408,8 @@ def plot_circuit(
         if kind == "CP":
             dot = Circle(
                 (col, y_ctrl),
-                0.11,
-                facecolor=facecolor,
+                0.10,
+                facecolor=edgecolor,
                 edgecolor=edgecolor,
                 linewidth=1.0,
                 alpha=0.52 if is_frozen else 1.0,
@@ -421,8 +432,8 @@ def plot_circuit(
         elif kind == "CRY":
             dot = Circle(
                 (col, y_ctrl),
-                0.11,
-                facecolor=facecolor,
+                0.10,
+                facecolor=edgecolor,
                 edgecolor=edgecolor,
                 linewidth=1.0,
                 alpha=0.52 if is_frozen else 1.0,
@@ -548,14 +559,10 @@ def plot_circuit(
         cbar = fig.colorbar(sm, ax=ax, fraction=0.035, pad=0.04)
         cbar.set_label(r"$\|G - G_0\|_F$", fontsize=9)
         cbar.ax.tick_params(labelsize=8)
-    elif show_legend and (styles_seen or any_frozen):
+    elif show_legend and (legend_seen or any_frozen):
         handles = [
-            Patch(
-                facecolor=_STYLE[k][0],
-                edgecolor="#334155" if k == "I" else _STYLE[k][0],
-                label=_STYLE[k][2],
-            )
-            for k in styles_seen
+            Patch(facecolor=face, edgecolor=edge, linewidth=1.1, label=lbl)
+            for lbl, (face, edge) in legend_seen.items()
         ]
         if any_frozen:
             handles.append(

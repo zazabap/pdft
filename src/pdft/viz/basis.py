@@ -46,41 +46,43 @@ def _unwrap_blocked(basis, inner: bool):
 
 
 def _complex_to_rgb(z: np.ndarray, vmax: float) -> np.ndarray:
-    """Map a complex array to RGB on a white background (hue=phase, saturation=|z|/vmax).
+    """Map a complex array to RGB using the muted cyclic ``twilight`` palette.
 
-    Phase ``arg(z) in [-pi, pi]`` maps linearly to ``hue in [0, 1]`` so colours
-    match matplotlib's ``hsv`` colormap under ``Normalize(-pi, pi)`` exactly.
+    Phase ``arg(z) in [-pi, pi]`` selects a colour from ``twilight`` and
+    normalised magnitude ``|z| / vmax`` blends it from crisp white (at 0) to
+    full colour (at ``vmax``), avoiding loud rainbow saturation.
     """
-    from matplotlib.colors import hsv_to_rgb
+    import matplotlib.pyplot as plt
 
-    hue = ((np.angle(z) + np.pi) / (2.0 * np.pi)) % 1.0
-    sat = np.clip(np.abs(z) / max(vmax, 1e-12), 0.0, 1.0)
-    val = np.ones_like(sat)
-    return hsv_to_rgb(np.stack([hue, sat, val], axis=-1))
+    cmap = plt.get_cmap("twilight")
+    phase_t = ((np.angle(z) + np.pi) / (2.0 * np.pi)) % 1.0
+    base_rgb = cmap(phase_t)[..., :3]
+    weight = np.clip(np.abs(z) / max(vmax, 1e-12), 0.0, 1.0)[..., None]
+    return (1.0 - weight) + weight * base_rgb
 
 
-def _panel_data(z: np.ndarray, mode: str, vmax: float | None = None):
+def _panel_data(z: np.ndarray, mode: str, vmax: float | None = None, cmap: str | None = None):
     """Convert complex array ``z`` into ``(image, kwargs, colorbar_label)`` for ``imshow``."""
     if mode == "real":
         arr = np.real(z)
         lim = float(np.max(np.abs(arr))) if vmax is None else vmax
         lim = max(lim, 1e-12)
-        return arr, {"cmap": "RdBu_r", "vmin": -lim, "vmax": lim}, "Re"
+        return arr, {"cmap": cmap or "coolwarm", "vmin": -lim, "vmax": lim}, "Re"
     if mode == "imag":
         arr = np.imag(z)
         lim = float(np.max(np.abs(arr))) if vmax is None else vmax
         lim = max(lim, 1e-12)
-        return arr, {"cmap": "RdBu_r", "vmin": -lim, "vmax": lim}, "Im"
+        return arr, {"cmap": cmap or "coolwarm", "vmin": -lim, "vmax": lim}, "Im"
     if mode == "abs":
         arr = np.abs(z)
         lim = float(np.max(arr)) if vmax is None else vmax
         lim = max(lim, 1e-12)
-        return arr, {"cmap": "viridis", "vmin": 0.0, "vmax": lim}, "|·|"
+        return arr, {"cmap": cmap or "PuBu", "vmin": 0.0, "vmax": lim}, "|·|"
     if mode == "phase":
-        return np.angle(z), {"cmap": "twilight", "vmin": -np.pi, "vmax": np.pi}, "arg (rad)"
+        return np.angle(z), {"cmap": cmap or "twilight", "vmin": -np.pi, "vmax": np.pi}, "arg (rad)"
     if mode == "complex":
         lim = float(np.max(np.abs(z))) if vmax is None else vmax
-        return _complex_to_rgb(z, lim), {}, "phase (sat = |·|)"
+        return _complex_to_rgb(z, lim), {}, "phase (tint = |·|)"
     raise ValueError(f"unsupported mode {mode!r}")
 
 
@@ -108,6 +110,7 @@ def plot_basis_atoms(
     col_indices: Sequence[int] | None = None,
     frame: Callable | None = None,
     inner: bool = True,
+    cmap: str | None = None,
     output_path: str | Path | None = None,
     title: str | None = None,
 ):
@@ -119,8 +122,8 @@ def plot_basis_atoms(
         Any ``pdft`` basis.
     mode : {"real", "imag", "abs", "phase", "complex"}, optional
         Quantity rendered per atom tile (default ``"real"``). ``"complex"``
-        uses domain colouring on a white background (hue = phase, saturation =
-        normalised magnitude).
+        uses muted cyclic ``twilight`` domain colouring blended toward white at
+        zero amplitude.
     max_rows, max_cols : int, optional
         Maximum grid rows/columns shown when ``row_indices`` / ``col_indices``
         are not given (default 8×8).
@@ -133,6 +136,10 @@ def plot_basis_atoms(
     inner : bool, optional
         For a ``BlockedBasis``, plot the inner block's atoms when ``True``
         (default) instead of forming full-image tiles.
+    cmap : str | None, optional
+        Optional matplotlib colormap override for scalar modes (defaults:
+        ``"coolwarm"`` for ``real``/``imag``, ``"PuBu"`` for ``abs``,
+        ``"twilight"`` for ``phase``).
     output_path : str | Path | None, optional
         If given, save the figure to this path.
     title : str | None, optional
@@ -189,7 +196,7 @@ def plot_basis_atoms(
     for i in range(nr):
         for j in range(nc):
             ax = axes[i, j]
-            img, kwargs, cbar_label = _panel_data(atoms_np[i, j], mode, vmax=shared_vmax)
+            img, kwargs, cbar_label = _panel_data(atoms_np[i, j], mode, vmax=shared_vmax, cmap=cmap)
             last_im = ax.imshow(img, interpolation="nearest", **kwargs)
             ax.set_xticks([])
             ax.set_yticks([])
@@ -212,7 +219,7 @@ def plot_basis_atoms(
     cax = fig.add_axes([0.89, 0.12, 0.024, 0.72])
     if mode == "complex":
         sm = plt.cm.ScalarMappable(
-            norm=mcolors.Normalize(vmin=-np.pi, vmax=np.pi), cmap=plt.get_cmap("hsv")
+            norm=mcolors.Normalize(vmin=-np.pi, vmax=np.pi), cmap=plt.get_cmap("twilight")
         )
         sm.set_array([])
         cbar = fig.colorbar(sm, cax=cax)
@@ -320,6 +327,7 @@ def plot_operator(
     reference=None,
     inner: bool = True,
     max_dim: int = 512,
+    cmap: str | None = None,
     output_path: str | Path | None = None,
     title: str | None = None,
 ):
@@ -353,6 +361,9 @@ def plot_operator(
     max_dim : int, optional
         Maximum matrix dimension allowed before raising ``ValueError`` (default
         512) to guard against accidentally forming huge dense operators.
+    cmap : str | None, optional
+        Optional colormap override for single-panel scalar modes (ignored when
+        ``mode="abs_phase"``).
     output_path : str | Path | None, optional
         If given, save the figure to this path.
     title : str | None, optional
@@ -401,7 +412,8 @@ def plot_operator(
     for r, (label, mat) in enumerate(ops):
         for c, smode in enumerate(sub_modes):
             ax = axes[r, c]
-            img, kwargs, cbar_label = _panel_data(mat, smode)
+            panel_cmap = None if mode == "abs_phase" else cmap
+            img, kwargs, cbar_label = _panel_data(mat, smode, cmap=panel_cmap)
             im = ax.imshow(img, interpolation="nearest", **kwargs)
             panel_title = f"{label} — {cbar_label}"
             if is_diff and c == 0:
@@ -413,7 +425,8 @@ def plot_operator(
 
             if smode == "complex":
                 sm = plt.cm.ScalarMappable(
-                    norm=mcolors.Normalize(vmin=-np.pi, vmax=np.pi), cmap=plt.get_cmap("hsv")
+                    norm=mcolors.Normalize(vmin=-np.pi, vmax=np.pi),
+                    cmap=plt.get_cmap("twilight"),
                 )
                 sm.set_array([])
                 cbar = fig.colorbar(sm, ax=ax, fraction=0.046, pad=0.04)

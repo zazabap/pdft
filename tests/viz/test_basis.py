@@ -37,6 +37,7 @@ def test_plot_basis_atoms_all_modes_and_frame_save(mode, tmp_path):
         basis,
         mode=mode,
         frame=bit_reverse,
+        cmap="gray" if mode == "real" else None,
         output_path=path,
         title=f"custom {mode}",
     )
@@ -121,7 +122,7 @@ def test_plot_operator_modes_and_non_separable(mode, tmp_path):
 def test_plot_operator_diff_and_guards():
     base = pdft.QFTBasis(m=2, n=2)
     perturbed = with_tensors(base, [t * jnp.exp(0.1j) for t in base.tensors])
-    fig_diff = plot_operator(perturbed, reference=base, mode="abs")
+    fig_diff = plot_operator(perturbed, reference=base, mode="abs", cmap="Greys")
     assert "operator diff" in fig_diff._suptitle.get_text()
     plt.close(fig_diff)
 
