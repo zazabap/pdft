@@ -21,7 +21,8 @@ checked against committed Julia goldens, and the code behind
 :link-type: doc
 
 Bases, optimizers, losses, training loops, the compression and completion
-tasks, I/O and coherence tools, generated from the source docstrings.
+tasks, colour, I/O, coherence and plotting tools, generated from the source
+docstrings.
 :::
 
 :::{grid-item-card} Example gallery
@@ -62,7 +63,7 @@ any JAX arrays.
 ```
 
 The [user guide](guide.md) covers the other training methods, colour images,
-performance and coherence.
+the DCT-IV circuits, performance, coherence and plots.
 
 ## What's in the package
 
@@ -72,11 +73,13 @@ performance and coherence.
 | Block bases | {class}`~pdft.bases.BlockedBasis`, {func}`~pdft.bases.freeze_as_blocked` |
 | Optimizers | {class}`~pdft.optimizers.RiemannianGD` (Armijo line search), {class}`~pdft.optimizers.RiemannianAdam` |
 | Losses | {class}`~pdft.loss.L1Norm`, {class}`~pdft.loss.MSELoss` with top-k truncation |
-| Training | {func}`~pdft.training.train_basis` (single target), {func}`~pdft.training.train_basis_batched` (multi-image, cosine schedule, early stopping), {func}`~pdft.training.train_basis_steps` (a fresh batch and mask per step, for training through a solver) |
+| Training | {func}`~pdft.training.train_basis` (single target), {func}`~pdft.training.train_basis_batched` (multi-image, cosine schedule, early stopping), {func}`~pdft.training.train_basis_steps` (a fresh batch and mask per step, for training through a solver), {func}`~pdft.training.train_basis_exact` (closed-form gate updates of a separable circuit, no gradient steps) |
 | Parameter views | {data}`~pdft.bases.tensors_view`, {data}`~pdft.bases.cp_phases_view`, {data}`~pdft.bases.cp_diagonals_view`: what a trainer moves |
 | Tasks | {mod}`pdft.tasks`: top-k compression ({func}`~pdft.tasks.compress`, {func}`~pdft.tasks.recover`) and completion from observed pixels ({func}`~pdft.tasks.complete`, {func}`~pdft.tasks.completion_loss`) |
+| Colour | {mod}`pdft.color`: a colour image as a stack of channel planes for the tasks, through a {class}`~pdft.color.ColorSpace` ({data}`~pdft.color.YCBCR`, {func}`~pdft.color.klt`) |
 | Coherence | {func}`~pdft.coherence.coherence`, {func}`~pdft.coherence.certify_flat_modulus` |
-| I/O | {mod}`pdft.io`: JSON serialization compatible with Julia |
+| I/O | {mod}`pdft.io`: JSON serialization of a `QFTBasis`, compatible with Julia |
+| Visualization | {mod}`pdft.viz`: {func}`~pdft.viz.plot_circuit`, {func}`~pdft.viz.plot_basis_atoms`, {func}`~pdft.viz.plot_operator`, {func}`~pdft.viz.plot_training_loss` |
 
 ```{toctree}
 :hidden:

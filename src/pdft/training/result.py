@@ -1,4 +1,4 @@
-"""TrainingResult value object returned by both single and batched trainers."""
+"""TrainingResult value object returned by every trainer."""
 
 from __future__ import annotations
 

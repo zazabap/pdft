@@ -28,10 +28,11 @@ reference outputs of the Julia code, and accompanies [three papers](#papers).
 
 | | |
 |---|---|
-| **Circuit bases** | QFT, entangled QFT, TEBD, MERA, Rich, RealRich and DCT-IV, each also usable block by block |
+| **Circuit bases** | QFT, entangled QFT, TEBD, MERA, Rich, RealRich and DCT-IV, each also usable block by block; DCT-IV variants that train fewer gates, up to 20 times faster on a GPU* |
 | **Training** | Riemannian gradient descent and Adam on the gates' unitary manifolds, phase-only training, and closed-form updates without gradient steps* |
 | **Tasks** | Top-k image compression and completion from observed pixels, for greyscale and colour* images |
 | **Analysis** | Coherence with the pixel basis, with a check before training that it stays minimal |
+| **Visualization** | Circuit diagrams and loss curves; basis atoms and operator matrices* |
 
 \* On `main`, not yet in the 0.4.0 release.
 
@@ -92,7 +93,8 @@ Two things to know:
 ## Documentation
 
 - [User guide](https://zazabap.github.io/pdft/guide.html): training methods,
-  colour images, performance, coherence, and parity with the Julia package
+  colour images, the DCT-IV circuits, performance on a GPU and a CPU,
+  coherence, plots, and parity with the Julia package
 - [API reference](https://zazabap.github.io/pdft/api/index.html)
 
 ## Papers
