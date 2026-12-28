@@ -27,7 +27,7 @@ def test_basis_hash_is_64_hex_chars():
 
 def test_basis_hash_format_matches_spec():
     """Canonical string is 'QFTBasis:m=M:n=N:<re>,<im>;...' and sha256 of it matches."""
-    from pdft.io.serialize import _format_float_julia_like as f
+    from pdft.io.serialize import format_float_julia_like as f
 
     b = QFTBasis(m=1, n=1)
     h = 1.0 / float(jnp.sqrt(2.0))

@@ -13,23 +13,19 @@ from pdft.color import YCBCR
 from pdft.loss import topk_truncate
 from pdft.tasks import complete, completion, completion_loss
 
-from ..helpers import BASES, case_rng, single_precision
+from ..helpers import BASES, case_rng, colour_planes, single_precision
 
 
-def _problem(basis, rng, rate=0.5):
-    """A real image of the basis's size and a mask over it."""
-    return (
-        jnp.asarray(rng.random(basis.image_size)),
-        jnp.asarray(rng.random(basis.image_size) < rate),
-    )
+def _problem(basis, rng, rate=0.5, *, channels=False):
+    """A real image (or 3-plane YCbCr stack when ``channels=True``) and a pixel mask."""
+    image = colour_planes(basis, rng) if channels else jnp.asarray(rng.random(basis.image_size))
+    return image, jnp.asarray(rng.random(basis.image_size) < rate)
 
 
-def _colour_problem(basis, rng, rate=0.5):
-    """A colour image as its three planes, ``(3, H, W)``, and one mask over its pixels."""
-    return (
-        YCBCR.to_planes(rng.random(basis.image_size + (3,))),
-        jnp.asarray(rng.random(basis.image_size) < rate),
-    )
+def _batch_mse(basis, images, masks, *, k: int, steps: int) -> float:
+    """Reference batch completion MSE computed one image at a time."""
+    solved = jnp.stack([complete(basis, x, o, k=k, steps=steps) for x, o in zip(images, masks)])
+    return float(jnp.mean((solved - images) ** 2))
 
 
 @pytest.mark.parametrize("case", list(BASES))
@@ -147,8 +143,7 @@ def test_completion_loss_is_the_mean_squared_error_of_the_solver():
     images = jnp.asarray(rng.random((3, 8, 4)))
     masks = jnp.asarray(rng.random((3, 8, 4)) < 0.5)
     objective = completion_loss(k=9, steps=3)
-    solved = jnp.stack([complete(basis, x, o, k=9, steps=3) for x, o in zip(images, masks)])
-    expected = float(jnp.mean((solved - images) ** 2))
+    expected = _batch_mse(basis, images, masks, k=9, steps=3)
     assert float(objective(basis, images, masks)) == pytest.approx(expected, rel=1e-13)
     assert float(jax.jit(objective)(basis, images, masks)) == pytest.approx(expected, rel=1e-13)
     assert expected > 1e-3
@@ -226,7 +221,7 @@ def test_the_gradient_does_not_depend_on_rounding_when_the_cut_falls_in_a_pair(k
 @pytest.mark.parametrize("case", list(BASES))
 def test_complete_takes_a_stack_of_planes_under_one_mask_over_the_pixels(case):
     basis = BASES[case]()
-    planes, mask = _colour_problem(basis, case_rng(case))
+    planes, mask = _problem(basis, case_rng(case), channels=True)
     out = complete(basis, planes, mask, k=planes.size // 4, steps=2)
     assert out.shape == planes.shape and bool(jnp.all(jnp.isfinite(out)))
     np.testing.assert_array_equal(out[:, mask], planes[:, mask])
@@ -241,7 +236,7 @@ def test_complete_takes_a_stack_of_planes_under_one_mask_over_the_pixels(case):
 def test_one_step_on_planes_is_one_threshold_over_all_of_them():
     basis = pdft.DCT4Basis(m=3, n=2)
     rng = case_rng("planes")
-    planes, mask = _colour_problem(basis, rng)
+    planes, mask = _problem(basis, rng, channels=True)
     planes = (
         planes * jnp.asarray([1.0, 0.05, 0.05])[:, None, None]
     )  # faint chroma, as in a photograph
@@ -259,7 +254,7 @@ def test_one_step_on_planes_is_one_threshold_over_all_of_them():
 
 def test_the_mask_of_a_stack_of_planes_is_validated():
     basis = pdft.QFTBasis(m=2, n=3)
-    planes, mask = _colour_problem(basis, case_rng("plane mask"))
+    planes, mask = _problem(basis, case_rng("plane mask"), channels=True)
     with pytest.raises(
         ValueError,
         match=r"mask must have the shape of observed, \(3, 4, 8\), or .* \(4, 8\), got \(3, 8, 4\)",
@@ -279,8 +274,7 @@ def test_completion_loss_shares_each_mask_across_the_channels_of_its_image():
     images = YCBCR.to_planes(rng.random((2, 8, 4, 3)))
     masks = jnp.asarray(rng.random((2, 8, 4)) < 0.5)
     objective = completion_loss(k=17, steps=2)
-    solved = jnp.stack([complete(basis, x, o, k=17, steps=2) for x, o in zip(images, masks)])
-    expected = float(jnp.mean((solved - images) ** 2))
+    expected = _batch_mse(basis, images, masks, k=17, steps=2)
     assert float(objective(basis, images, masks)) == pytest.approx(expected, rel=1e-13)
     per_channel = jnp.broadcast_to(masks[:, None], images.shape)
     assert float(objective(basis, images, per_channel)) == pytest.approx(expected, rel=1e-13)
@@ -290,7 +284,7 @@ def test_a_mask_of_the_planes_shape_is_read_plane_by_plane():
     """A mask given per channel may differ between the channels, and then it is not one pixel mask."""
     basis = pdft.QFTBasis(m=3, n=2)
     rng = case_rng("per-channel mask")
-    planes, _ = _colour_problem(basis, rng)
+    planes, _ = _problem(basis, rng, channels=True)
     masks = jnp.asarray(rng.random(planes.shape) < 0.5)
     assert not bool(jnp.all(masks == masks[0]))
     out = complete(basis, planes, masks, k=13, steps=3)
@@ -302,6 +296,5 @@ def test_a_mask_of_the_planes_shape_is_read_plane_by_plane():
     images = jnp.stack([planes, planes[::-1]])
     batch_masks = jnp.stack([masks, ~masks])
     objective = completion_loss(k=13, steps=3)
-    solved = jnp.stack([complete(basis, x, o, k=13, steps=3) for x, o in zip(images, batch_masks)])
-    expected = float(jnp.mean((solved - images) ** 2))
+    expected = _batch_mse(basis, images, batch_masks, k=13, steps=3)
     assert float(objective(basis, images, batch_masks)) == pytest.approx(expected, rel=1e-13)

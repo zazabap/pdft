@@ -5,8 +5,9 @@ train a basis, colour images, the cost of a transform, coherence, and how the
 package is checked against its Julia original.
 
 ```{note}
-`train_basis_exact` and `pdft.color` are on `main` and not yet in the 0.4.0
-release on PyPI.
+`train_basis_exact`, `pdft.color`, the upgraded `pdft.viz` plots, and the
+`slices_u4` / `merge_ladders` / `DCT4Basis(fan_merged=True, parametrization="fixed_fan")`
+options are on `main` and not yet in the 0.4.0 release on PyPI.
 ```
 
 ## Pixel order

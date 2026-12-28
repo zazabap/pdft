@@ -26,6 +26,8 @@ small set most commonly used in interactive sessions and notebooks.
 """
 
 import os as _os
+from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
+from importlib.metadata import version as _pkg_version
 from pathlib import Path as _Path
 
 import jax as _jax
@@ -49,7 +51,10 @@ if not _os.environ.get("PDFT_DISABLE_COMPILE_CACHE"):
     except OSError:
         pass
 
-__version__ = "0.4.0"
+try:
+    __version__ = _pkg_version("pdft")
+except _PackageNotFoundError:  # pragma: no cover
+    __version__ = "0.4.0"
 __upstream_ref__ = "nzy1997/ParametricDFT.jl@a201a27e47df2f0f3ab460f83d49b6e5f5d1e9ef"
 
 # Slim public re-export hub: most-used names only. Anything else: import

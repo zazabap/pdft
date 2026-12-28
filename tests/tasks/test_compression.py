@@ -4,7 +4,6 @@ import numpy as np
 import pytest
 
 from pdft.bases.base import QFTBasis
-from pdft.color import YCBCR
 from pdft.tasks.compression import (
     compress,
     compress_with_k,
@@ -16,7 +15,7 @@ from pdft.tasks.compression import (
     save_compressed,
 )
 
-from ..helpers import BASES
+from ..helpers import BASES, colour_planes
 
 
 def _fixed_image(m=2, n=2, seed=0):
@@ -150,8 +149,7 @@ def test_the_kept_count_is_rounded_to_the_nearest_coefficient():
 
 def _colour_planes(basis, seed=0) -> np.ndarray:
     """A colour image of the basis's size as its three YCbCr planes, ``(3, H, W)``."""
-    rgb = np.random.default_rng(seed).random(basis.image_size + (3,))
-    return np.asarray(YCBCR.to_planes(rgb))
+    return np.asarray(colour_planes(basis, seed))
 
 
 @pytest.mark.parametrize("case", list(BASES))
