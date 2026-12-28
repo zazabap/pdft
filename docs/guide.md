@@ -5,13 +5,6 @@ train a basis, colour images, the DCT-IV circuits, the cost of a transform and
 of a training step, coherence, plots, and how the package is checked against
 its Julia original.
 
-```{note}
-`train_basis_exact`, `pdft.color`, `plot_basis_atoms` and `plot_operator`, the
-`"fixed_fan"` parametrization and `fan_merged` option of `DCT4Basis`, and the
-`slices_u4` and `merge_ladders` arithmetic are on `main` and not yet in the
-0.4.0 release on PyPI.
-```
-
 ## Pixel order
 
 A `QFTBasis` at its initial tensors is the Fourier transform of the
@@ -474,21 +467,24 @@ transfer and some of the plots.
 
 ## Version notes
 
-- **Unreleased, on `main`.** New: `train_basis_exact`, colour images
-  (`pdft.color` and the tasks on channel planes), `plot_basis_atoms` and
-  `plot_operator`, the `"fixed_fan"` parametrization and `fan_merged` option
-  of `DCT4Basis`, and the `slices_u4` and `merge_ladders` arithmetic.
-  Changed: a `DCT4Basis` is stored exactly real and stays real on real
-  images, so one trained on real images differs from 0.4.0's by about `1e-2`
-  in its tensors after twenty steps; `==` between two bases raises a
-  `TypeError` that names `bases_allclose`; `basis_to_dict` and `save_basis`
-  refuse a basis that is not a `QFTBasis`; `TEBDBasis` refuses a one-qubit
-  register; `train_basis` no longer takes `device`; a single-precision
-  unitary gate is no longer trained as a phase tensor on a GPU. Moved:
-  `pdft.bases.block` is a module, so `pdft.bases.block.block` is gone, and
-  it no longer re-exports `RichBasis`, `RealRichBasis` or `fit_to_dct`, nor
-  does `pdft.bases.circuit` export `fit_to_dct`. `from pdft.bases import ...`
-  works for all of them, as it did in 0.4.0.
+- **0.5.0.** New: `train_basis_exact`, colour images
+  (`pdft.color` and the tasks on channel planes; compressed-image JSON schema
+  1.1 with `original_channels`), `plot_basis_atoms` and `plot_operator`, the
+  `"fixed_fan"` parametrization and `fan_merged` option of `DCT4Basis`, and
+  the `slices_u4` and `merge_ladders` arithmetic.
+  Changed: Python 3.12 or later is required; a `DCT4Basis` is stored exactly
+  real and stays real on real images, so one trained on real images differs
+  from 0.4.0's by about `1e-2` in its tensors after twenty steps; `==` between
+  two bases raises a `TypeError` that names `bases_allclose`; `basis_to_dict`
+  and `save_basis` refuse a basis that is not a `QFTBasis`; `TEBDBasis`
+  refuses a one-qubit register; `train_basis` no longer takes `device`; a
+  single-precision unitary gate is no longer trained as a phase tensor on a
+  GPU; `tests/parity/test_long_run.py` holds the 200-step final loss to `1e-3`
+  (matching JAX 0.12+). Moved: `pdft.bases.block` is a module, so
+  `pdft.bases.block.block` is gone, and it no longer re-exports `RichBasis`,
+  `RealRichBasis` or `fit_to_dct`, nor does `pdft.bases.circuit` export
+  `fit_to_dct`. `from pdft.bases import ...` works for all of them, as it did
+  in 0.4.0.
 - **0.4.0** turns `slices` and `merge_diagonals` on by default, so results
   differ from 0.3.0 by rounding.
 - **0.3.0** is the first release with the completion task, the step trainer and

@@ -12,7 +12,7 @@ name: publish
 #   Environment name:  pypi
 #
 # After the first successful publish, future releases are:
-#   git tag v0.2.1 && git push --tags
+#   git tag v0.5.0 && git push --tags
 #
 # Docs: https://docs.pypi.org/trusted-publishers/
 
@@ -22,8 +22,26 @@ on:
       - "v*.*.*"
 
 jobs:
+  test:
+    name: Lint and test before publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install
+        run: pip install -e ".[dev]"
+      - name: Ruff lint
+        run: ruff check src tests
+      - name: Pytest
+        run: pytest --cov=pdft --cov-report=term --cov-fail-under=90
+
   build:
     name: Build sdist + wheel
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

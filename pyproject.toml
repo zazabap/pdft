@@ -4,10 +4,10 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pdft"
-version = "0.4.0"
-description = "Python port of ParametricDFT.jl: learning parametric quantum Fourier transforms via manifold optimization."
+version = "0.5.0"
+description = "Trainable quantum-circuit transforms for image compression and completion, in JAX."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 license = { file = "LICENSE" }
 authors = [{ name = "zazabap" }]
 keywords = ["quantum", "dft", "fourier", "variational", "manifold-optimization", "jax"]
@@ -16,14 +16,14 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
     "jax>=0.10.0",
-    "typing-extensions>=4.5",
+    "numpy>=1.26",
 ]
 
 [project.optional-dependencies]
@@ -31,9 +31,7 @@ dev = [
     "pytest>=7",
     "pytest-cov>=4",
     "ruff>=0.6,<0.17",
-    "numpy>=1.26",
     "scipy>=1.11",
-    "jaxtyping>=0.2",
     "matplotlib>=3.8",
 ]
 plot = ["matplotlib>=3.8"]
@@ -60,9 +58,18 @@ Upstream = "https://github.com/nzy1997/ParametricDFT.jl"
 [tool.hatch.build.targets.wheel]
 packages = ["src/pdft"]
 
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "src/pdft",
+    "LICENSE",
+    "README.md",
+    "CITATION.cff",
+    "pyproject.toml",
+]
+
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 # Declared deliberately, because ruff's *default* rule set widens between
