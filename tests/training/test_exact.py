@@ -159,6 +159,41 @@ def test_a_pass_is_linear_in_the_number_of_gates(monkeypatch) -> None:
     assert sum(applied) == count + 2 * (count - 1)
 
 
+def test_a_pass_compiles_once_per_gate_kind_not_once_per_gate() -> None:
+    """Canonical-qubit alignment keeps ``_run`` compilations O(1) in gate count:
+    at most 1 whole-block inverse pass plus 1 canonical two-step program per
+    distinct gate kind in the block, even on a 5-qubit circuit with 15+ gates."""
+    from pdft.circuit.apply import _run
+
+    basis = pdft.RichBasis(m=5, n=2)
+    program = basis.program
+    qubits, steps = separable_blocks(program)[0]
+    assert len(steps) == 15  # 5 H + 10 U4 across distinct qubit pairs
+    block = [basis.tensors[program.slot[i]] for i in steps]
+    m = jnp.asarray(complex_normal(np.random.default_rng(67), (32, 32)))
+    code = _block_code(program, qubits, steps)
+
+    before = _run._cache_size()
+    _visit(block, m, code=code, trainable=range(len(block)), update=lambda j, t, e: t)
+    added = _run._cache_size() - before
+    # 1 whole-block inverse + at most 2 canonical kinds ("H", "U4"), vs 15 per-gate compiles.
+    assert added <= 3
+
+    # A second pass and a different circuit of the same width & gate kinds add <= 1 (whole-block only).
+    before2 = _run._cache_size()
+    _visit(block, m, code=code, trainable=range(len(block)), update=lambda j, t, e: t)
+    assert _run._cache_size() == before2
+
+    dct4 = pdft.DCT4Basis(m=5, n=2, parametrization="fixed_fan", fan_merged=True)
+    dq, ds = separable_blocks(dct4.program)[0]
+    dcode = _block_code(dct4.program, dq, ds)
+    dblock = [dct4.tensors[dct4.program.slot[i]] for i in ds if dct4.program.slot[i] is not None]
+    before3 = _run._cache_size()
+    _visit(dblock, m, code=dcode, trainable=range(len(dblock)), update=lambda j, t, e: t)
+    # 1 whole-block inverse + at most 3 newly seen canonical kinds ("CRY", "CP", "CX"); "H" already cached.
+    assert _run._cache_size() - before3 <= 4
+
+
 @pytest.mark.parametrize("kind", ["H", "CP"])
 def test_a_singular_gate_is_refused(kind: str) -> None:
     basis = pdft.QFTBasis(m=2, n=2)

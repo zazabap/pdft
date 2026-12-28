@@ -45,6 +45,7 @@ environment.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import operator
 import time
 from collections.abc import Callable, Sequence
@@ -201,25 +202,58 @@ def _conjugate_inverse(kind: str, tensor: Array) -> np.ndarray:
         raise ValueError(f"a {kind} gate's tensor is singular: {t.tolist()}") from None
 
 
-@jax.jit
-def _partial_trace(w: Array, rows: Array) -> Array:
-    """``sum_r w[(a, r), (b, r)]`` in double precision, ``rows[a, r]`` the row of ``(a, r)``; the rows index the columns too."""
-    return jnp.sum(w[rows[:, None, :], rows[None, :, :]].astype(jnp.complex128), axis=-1)
-
-
-def _environment(w: Array, kind: str, qubits: tuple[int, ...], undo: np.ndarray) -> np.ndarray:
-    """The environment of a gate from ``_visit``'s ``W`` as it stands before the gate, ``undo`` the gate's ``G^-H``."""
-    width = int(w.shape[0]).bit_length() - 1
+@functools.lru_cache(maxsize=256)
+def _canon_perm(width: int, qubits: tuple[int, ...]) -> np.ndarray:
+    """Permutation of ``0..2**width - 1`` moving ``qubits`` to the leading axes ``0..k-1``."""
     axes = [_axis_of_qubit(q, width, 0) for q in qubits]
-    d = 2 ** len(axes)
-    rows = np.arange(2**width).reshape((2,) * width)
-    rows = np.moveaxis(rows, axes, range(len(axes))).reshape(d, -1)
-    traced = np.asarray(_partial_trace(w, rows))
+    rows = np.arange(2**width, dtype=np.int32).reshape((2,) * width)
+    perm = np.moveaxis(rows, axes, range(len(axes))).reshape(-1)
+    perm.flags.writeable = False
+    return perm
+
+
+def _canonical_step_program(width: int, kind: str, n_qubits: int) -> Program:
+    """Two-step ``(row, column)`` program acting on the leading ``n_qubits`` of each register."""
+    if n_qubits == 1:
+        rq, cq = (width,), (2 * width,)
+    else:
+        rq, cq = (width, width - 1), (2 * width, 2 * width - 1)
+    slots = (None, None) if kind == "CX" else (0, 1)
+    return Program(width, width, ((kind, rq), (kind, cq)), slots)
+
+
+@jax.jit
+def _permute_square(w: Array, rel: Array) -> Array:
+    """Re-index rows and columns of ``w`` by ``rel``: ``Q w Q^T``."""
+    return jnp.take(jnp.take(w, rel, axis=0), rel, axis=1)
+
+
+@functools.partial(jax.jit, static_argnames=("d",))
+def _trace_leading(w: Array, d: int) -> Array:
+    """``sum_r w[(a, r), (b, r)]`` in double precision for leading active dimension ``d``."""
+    rest = w.shape[0] // d
+    diag = jnp.diagonal(w.reshape(d, rest, d, rest), axis1=1, axis2=3)
+    return jnp.sum(diag.astype(jnp.complex128), axis=-1)
+
+
+@functools.partial(jax.jit, static_argnames=("d",))
+def _align_and_trace(w: Array, rel: Array, d: int) -> tuple[Array, Array]:
+    """Permute ``w`` by ``rel`` and return ``(w_aligned, partial_trace)`` in one fused call."""
+    aligned = jnp.take(jnp.take(w, rel, axis=0), rel, axis=1)
+    rest = aligned.shape[0] // d
+    diag = jnp.diagonal(aligned.reshape(d, rest, d, rest), axis1=1, axis2=3)
+    return aligned, jnp.sum(diag.astype(jnp.complex128), axis=-1)
+
+
+def _environment_from_trace(traced: np.ndarray, kind: str, undo: np.ndarray) -> np.ndarray:
+    """Turn the ``(d, d)`` partial trace of ``W`` into the gate's environment."""
     if kind == "CP":
         return undo * np.diag(traced).reshape(2, 2)
     if kind == "CRY":  # the block acts where the control is 1
         traced = traced.reshape(2, 2, 2, 2)[1, :, 1, :]
         d = 2
+    else:
+        d = traced.shape[0]
     return (undo.reshape(d, d) @ traced).reshape(undo.shape)
 
 
@@ -244,11 +278,18 @@ def _visit(
 
     ``U_b^H M`` at the first gate: the environment is ``G_j^-H`` times the
     partial trace of ``W``, and ``G_j^-H W G_j'^H``, ``G_j'`` the updated
-    gate, is ``W`` at the next. Both are the package's one applier on ``W`` as
-    an image, whose rows and columns are the block's qubits (CLAUDE.md 10). A
-    gradient of ``Re tr(M^H U_b)`` gives the same environments, but all of
-    them for the price of the one that is used, at every gate, and it holds
-    the state after every gate.
+    gate, is ``W`` at the next. Both run through the package's one applier on
+    ``W`` as an image whose rows and columns are the block's qubits
+    (CLAUDE.md 10).
+
+    To avoid compiling a separate XLA executable for every ``(kind, qubits)``
+    pair in the block, ``W`` is maintained in a running basis permutation
+    ``Pi W Pi^T`` that keeps the active gate on the leading canonical qubits
+    ``(width,)`` or ``(width, width - 1)``. Every gate of a given ``kind``
+    therefore reuses one compiled canonical two-step ``Program`` (``O(1)``
+    compilations per block instead of ``O(#gates)``), and switching between
+    gates applies only the relative permutation ``rel`` without scattering
+    back to identity order.
 
     The sweep is QFactor's (Kukliansky, Younis, Cincio and Iancu, 2023,
     arXiv:2306.08152, Algorithm 1), there with a target unitary in place of
@@ -266,7 +307,7 @@ def _visit(
         if f.name not in ("program", "inverse")
     }
 
-    def apply(sub_steps, tensors, w, **direction):
+    def apply_whole(sub_steps, tensors, w, **direction):
         slots: list[int | None] = []
         next_slot = 0
         for kind, _ in sub_steps:
@@ -279,7 +320,21 @@ def _visit(
         return apply_program(square, tensors, w, **direction, **arithmetic)
 
     block = list(block)
-    w = apply(steps, [jnp.conj(t) for t in block], m, inverse=True)
+    w = apply_whole(steps, [jnp.conj(t) for t in block], m, inverse=True)
+    cur_perm = np.arange(2**width, dtype=np.int32)
+    cur_inv = cur_perm
+
+    def _rel_perm(qubits: tuple[int, ...]) -> np.ndarray | None:
+        nonlocal cur_perm, cur_inv
+        target = _canon_perm(width, qubits)
+        if np.array_equal(target, cur_perm):
+            return None
+        rel = cur_inv[target]
+        cur_perm = target
+        cur_inv = np.empty_like(target)
+        cur_inv[target] = np.arange(target.size, dtype=np.int32)
+        return rel
+
     passed: list[tuple[str, tuple[int, ...], np.ndarray | None, Array | None]] = []
     trainable_set = set(trainable)
     last_step = max(j for j, s in enumerate(program.slot) if s is not None and s in trainable_set)
@@ -291,14 +346,22 @@ def _visit(
             continue
         undo = _conjugate_inverse(kind, block[s])
         if s in trainable_set:
-            if passed:
-                rows = [(k, q) for k, q, _, _ in passed]
-                columns = [(k, tuple(q + width for q in qs)) for k, qs in rows]
-                left = [jnp.asarray(g) for _, _, g, _ in passed if g is not None]
-                right = [jnp.conj(g) for _, _, _, g in passed if g is not None]
-                w = apply(rows + columns, left + right, w)
-                passed = []
-            block[s] = update(s, block[s], _environment(w, kind, qubits, undo))
+            for p_kind, p_qubits, p_undo, p_upd in passed:
+                rel = _rel_perm(p_qubits)
+                if rel is not None:
+                    w = _permute_square(w, rel)
+                canon = _canonical_step_program(width, p_kind, len(p_qubits))
+                tensors = [] if p_undo is None else [jnp.asarray(p_undo), jnp.conj(p_upd)]
+                w = apply_program(canon, tensors, w, **arithmetic)
+            passed = []
+            d = 2 ** len(qubits)
+            rel = _rel_perm(qubits)
+            if rel is None:
+                traced = np.asarray(_trace_leading(w, d))
+            else:
+                w, traced_arr = _align_and_trace(w, rel, d)
+                traced = np.asarray(traced_arr)
+            block[s] = update(s, block[s], _environment_from_trace(traced, kind, undo))
         passed.append((kind, qubits, undo, block[s]))
     return block
 
