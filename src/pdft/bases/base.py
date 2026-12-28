@@ -170,6 +170,10 @@ class DCT4Basis(CircuitBasis):
     ``Delta`` signs do not move there (a real gradient has no component along
     the phase manifold at ``+-1``). Complex images make the tensors complex,
     and a trained ``DCT4Basis`` is then unitary, not real.
+    ``fan_merged=True`` merges consecutive inter-level CNOT fans via
+    ``P_{k+1} P_k = CNOT(Q(k) -> Q(k+1)) P_{k+1}``, cutting
+    ``(w - 1)(w - 2) / 2`` interior CNOT gates per ``w``-qubit register while
+    producing the exact same DCT-IV operator at initialization.
     """
 
     def __init__(
@@ -180,6 +184,7 @@ class DCT4Basis(CircuitBasis):
         code: object | None = None,
         inv_code: object | None = None,
         parametrization: str = "o4",
+        fan_merged: bool = False,
     ):
-        gates = dct4_gates(m, n, parametrization=parametrization)
+        gates = dct4_gates(m, n, parametrization=parametrization, fan_merged=fan_merged)
         self._init(gates, m, n, tensors, code, inv_code)

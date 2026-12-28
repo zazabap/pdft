@@ -110,12 +110,24 @@ def _cry_u4(theta: float) -> Array:
 _TWIDDLES = {"o4": ("U4", _cry_u4), "controlled": ("CRY", _ry)}
 
 
-def _dct4_gates_1d(n_qubits: int, offset: int, parametrization: str = "o4") -> list[Gate]:
+def _dct4_gates_1d(
+    n_qubits: int,
+    offset: int,
+    parametrization: str = "o4",
+    *,
+    fan_merged: bool = False,
+) -> list[Gate]:
     """Emit the 1D DCT-IV gate sequence on qubits (offset+1, ..., offset+n_qubits).
 
     Within-block qubit ``q`` (0 = top/most significant) maps to builder qubit
     ``offset + n_qubits - q`` (Yao little-endian), which reproduces the
     bit-reversed orthonormal DCT-IV exactly.
+
+    With ``fan_merged=True``, each inter-level CNOT fan pair ``P_{k+1} P_k``
+    (exit fan ``R_k`` followed by child entry fan ``Q_{k+1}``) is merged via
+    the identity ``P_{k+1} P_k = CNOT(Q(k) -> Q(k+1)) P_{k+1}``, removing
+    ``(n_qubits - 1)(n_qubits - 2) / 2`` interior CNOTs and reducing the
+    per-register gate count to ``n_qubits**2 + 3 * n_qubits - 2``.
     """
 
     def Q(q: int) -> int:
@@ -131,9 +143,12 @@ def _dct4_gates_1d(n_qubits: int, offset: int, parametrization: str = "o4") -> l
         b = k
         lower = list(range(k + 1, n_qubits))
         # Q: pair-layout permutation — controlled bit-complement of the lower
-        # register (exact CNOT at init; a learnable leaf like every gate)
-        for q in lower:
-            gates.append(Gate(kind="U4", qubits=(Q(b), Q(q)), tensor=_cnot_u4(), phase=0.0))
+        # register (exact CNOT at init; a learnable leaf like every gate).
+        # When fan_merged is True, Q_k for k > 0 was already emitted at the
+        # junction after level k - 1.
+        if not (fan_merged and k > 0):
+            for q in lower:
+                gates.append(Gate(kind="U4", qubits=(Q(b), Q(q)), tensor=_cnot_u4(), phase=0.0))
         # T: affine R_y phase-gradient (one base R_y on b, one CR_y per lower bit)
         base = np.pi / (2 * size)
         gates.append(Gate(kind="H", qubits=(Q(b),), tensor=_ry(base), phase=float(base)))
@@ -147,9 +162,16 @@ def _dct4_gates_1d(n_qubits: int, offset: int, parametrization: str = "o4") -> l
                     phase=float(theta),
                 )
             )
-        # R: odd-branch reversal — the mirror-Q permutation repeated
-        for q in lower:
-            gates.append(Gate(kind="U4", qubits=(Q(b), Q(q)), tensor=_cnot_u4(), phase=0.0))
+        # R: odd-branch reversal — the mirror-Q permutation repeated, or merged
+        # with the child's entry fan Q_{k+1}: P_{k+1} P_k = CX(k -> k+1) P_{k+1}
+        # (emitted chronologically as P_{k+1} followed by CX(k -> k+1)).
+        if fan_merged and k <= n_qubits - 3:
+            for q in range(k + 2, n_qubits):
+                gates.append(Gate(kind="U4", qubits=(Q(k + 1), Q(q)), tensor=_cnot_u4(), phase=0.0))
+            gates.append(Gate(kind="U4", qubits=(Q(b), Q(k + 1)), tensor=_cnot_u4(), phase=0.0))
+        else:
+            for q in lower:
+                gates.append(Gate(kind="U4", qubits=(Q(b), Q(q)), tensor=_cnot_u4(), phase=0.0))
         # recurse on the lower register (uncontrolled)
         level(k + 1)
         # D: Delta sign  +  H: branch Hadamard merge
@@ -161,27 +183,47 @@ def _dct4_gates_1d(n_qubits: int, offset: int, parametrization: str = "o4") -> l
     return gates
 
 
-def dct4_gates(m: int, n: int, *, parametrization: str = "o4") -> list[Gate]:
+def dct4_gates(
+    m: int,
+    n: int,
+    *,
+    parametrization: str = "o4",
+    fan_merged: bool = False,
+) -> list[Gate]:
     """The gate sequence of the 2D DCT-IV on (2^m, 2^n) images.
 
     ``parametrization`` selects how the affine twiddle is stored: ``"o4"``
     (default) emits a dense ``(2, 2, 2, 2)`` controlled-R_y trained on O(4);
     ``"controlled"`` emits a single-angle ``CRY`` gate whose trainable leaf is
     a ``(2, 2)`` block on O(2) (the mirror-Q CNOTs stay dense U4).
+
+    ``fan_merged=True`` merges consecutive inter-level CNOT fans via
+    ``P_{k+1} P_k = CNOT(Q(k) -> Q(k+1)) P_{k+1}``, cutting
+    ``(w - 1)(w - 2) / 2`` interior CNOT gates per ``w``-qubit register while
+    reproducing the exact same DCT-IV operator at initialisation.
     """
     check_qubits(m, n)
     if parametrization not in _TWIDDLES:
         raise ValueError(f"parametrization must be 'o4' or 'controlled', got {parametrization!r}")
     return two_registers(
-        lambda n_qubits, offset: _dct4_gates_1d(n_qubits, offset, parametrization), m, n
+        lambda n_qubits, offset: _dct4_gates_1d(
+            n_qubits, offset, parametrization, fan_merged=fan_merged
+        ),
+        m,
+        n,
     )
 
 
 def dct4_code(
-    m: int, n: int, *, inverse: bool = False, parametrization: str = "o4"
+    m: int,
+    n: int,
+    *,
+    inverse: bool = False,
+    parametrization: str = "o4",
+    fan_merged: bool = False,
 ) -> tuple[Callable[..., Array], list[Array]]:
     """Return `(code, initial_tensors)` for 2D DCT-IV; see `dct4_gates`."""
-    gates = dct4_gates(m, n, parametrization=parametrization)
+    gates = dct4_gates(m, n, parametrization=parametrization, fan_merged=fan_merged)
     return compile_circuit(gates, m, n, inverse=inverse)
 
 
