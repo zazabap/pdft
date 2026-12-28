@@ -25,8 +25,8 @@ import numpy as np
 
 from ..bases.core import ParameterView, _check_planes, tensors_view
 from ..optimizers import RiemannianAdam
+from ._validation import _at_least_one, _check_dataset, _validate_frozen_indices
 from .adam_step import adam_stepper
-from .batched import _at_least_one, _check_dataset, _validate_frozen_indices
 from .result import TrainingResult
 
 Array = jax.Array
@@ -128,13 +128,6 @@ def train_basis_steps(
     went in as, as ``RiemannianAdam`` returns them everywhere (a frozen tensor
     comes back as it went in). A flat view trains its angles in double
     precision and writes them into tensors of the precision the basis had.
-
-    Single-precision tensors on a GPU cannot be trained under the default
-    view: the manifold of a tensor is read off its values, and there that test
-    runs in reduced precision and takes unitary gates for phase tensors, so
-    the run fails or leaves the manifold. It is the same defect as in the
-    other trainers. Train in double precision, or through a flat view, which
-    names its manifold and is not affected.
     """
     if not isinstance(optimizer, RiemannianAdam):
         raise TypeError(
