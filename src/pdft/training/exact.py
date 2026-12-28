@@ -167,11 +167,20 @@ def _block_program(program: Program, qubits: tuple[int, ...], steps: list[int]) 
     """The block's gates as a one-register circuit on ``len(qubits)`` qubits, its tensors in the order they act.
 
     The block's qubits keep their order, so the axes of its little circuit run
-    as the block's axes do in the whole image (``_axis_of_qubit``).
+    as the block's axes do in the whole image (``_axis_of_qubit``). Fixed
+    parameter-free steps keep ``slot = None``.
     """
     local = {q: i + 1 for i, q in enumerate(qubits)}
     sub = tuple((program.steps[i][0], tuple(local[q] for q in program.steps[i][1])) for i in steps)
-    return Program(len(qubits), 0, sub, tuple(range(len(steps))))
+    slots: list[int | None] = []
+    next_slot = 0
+    for i in steps:
+        if program.slot[i] is None:
+            slots.append(None)
+        else:
+            slots.append(next_slot)
+            next_slot += 1
+    return Program(len(qubits), 0, sub, tuple(slots))
 
 
 def _conjugate_inverse(kind: str, tensor: Array) -> np.ndarray:
@@ -257,26 +266,40 @@ def _visit(
         if f.name not in ("program", "inverse")
     }
 
-    def apply(steps, tensors, w, **direction):
-        square = Program(width, width, tuple(steps), tuple(range(len(tensors))))
+    def apply(sub_steps, tensors, w, **direction):
+        slots: list[int | None] = []
+        next_slot = 0
+        for kind, _ in sub_steps:
+            if kind == "CX":
+                slots.append(None)
+            else:
+                slots.append(next_slot)
+                next_slot += 1
+        square = Program(width, width, tuple(sub_steps), tuple(slots))
         return apply_program(square, tensors, w, **direction, **arithmetic)
 
     block = list(block)
     w = apply(steps, [jnp.conj(t) for t in block], m, inverse=True)
-    passed = []  # the gates visited since W was last moved: (kind, qubits, G^-H, G')
-    for j in range(max(trainable) + 1):
+    passed: list[tuple[str, tuple[int, ...], np.ndarray | None, Array | None]] = []
+    trainable_set = set(trainable)
+    last_step = max(j for j, s in enumerate(program.slot) if s is not None and s in trainable_set)
+    for j in range(last_step + 1):
         kind, qubits = steps[j]
-        undo = _conjugate_inverse(kind, block[j])
-        if j in trainable:
+        s = program.slot[j]
+        if s is None:
+            passed.append((kind, qubits, None, None))
+            continue
+        undo = _conjugate_inverse(kind, block[s])
+        if s in trainable_set:
             if passed:
-                rows = [(kind, qubits) for kind, qubits, _, _ in passed]
-                columns = [(kind, tuple(q + width for q in qubits)) for kind, qubits in rows]
-                left = [jnp.asarray(g) for _, _, g, _ in passed]
-                right = [jnp.conj(g) for _, _, _, g in passed]
+                rows = [(k, q) for k, q, _, _ in passed]
+                columns = [(k, tuple(q + width for q in qs)) for k, qs in rows]
+                left = [jnp.asarray(g) for _, _, g, _ in passed if g is not None]
+                right = [jnp.conj(g) for _, _, _, g in passed if g is not None]
                 w = apply(rows + columns, left + right, w)
                 passed = []
-            block[j] = update(j, block[j], _environment(w, kind, qubits, undo))
-        passed.append((kind, qubits, undo, block[j]))
+            block[s] = update(s, block[s], _environment(w, kind, qubits, undo))
+        passed.append((kind, qubits, undo, block[s]))
     return block
 
 
@@ -354,13 +377,45 @@ def block_correlation(
     qubits = sorted({q for i in steps for q in program.steps[i][1]})
     axes = sorted(_axis_of_qubit(q, program.m, program.n) for q in qubits)
     others = [a for a in range(program.m + program.n) if a not in axes]
-    identity = list(basis.tensors)
-    for i in steps:
-        identity[program.slot[i]] = identity_tensor(program.steps[i][0])
+    step_set = set(steps)
+    has_fixed = any(program.slot[i] is None for i in steps)
+    if has_fixed:
+        rest_steps = []
+        rest_slots: list[int | None] = []
+        rest_tensors = []
+        for i, step in enumerate(program.steps):
+            if i in step_set:
+                continue
+            rest_steps.append(step)
+            slot = program.slot[i]
+            if slot is None:
+                rest_slots.append(None)
+            else:
+                rest_slots.append(len(rest_tensors))
+                rest_tensors.append(basis.tensors[slot])
+        rest = Program(program.m, program.n, tuple(rest_steps), tuple(rest_slots))
+        arithmetic = (
+            {
+                f.name: getattr(basis.code, f.name)
+                for f in dataclasses.fields(basis.code)
+                if f.name not in ("program", "inverse")
+            }
+            if isinstance(basis.code, CircuitCode)
+            else {}
+        )
+        rest_code = CircuitCode(rest, inverse=False, **arithmetic)
+        rest_cast = [t.astype(dtype) for t in rest_tensors]
+    else:
+        identity = list(basis.tensors)
+        for i in steps:
+            identity[program.slot[i]] = identity_tensor(program.steps[i][0])
     shape = (2,) * (program.m + program.n)
     m = 0.0
     for x, c in zip(images, codes):
-        z = _transform(basis, identity, x, dtype)
+        if has_fixed:
+            z = contract_circuit(rest_cast, rest_code, program.m, program.n, _at_most(x, dtype))
+        else:
+            z = _transform(basis, identity, x, dtype)
         # "highest": a single-precision product on a GPU otherwise runs in TF32 (CLAUDE.md 10)
         product = jnp.tensordot(
             c.astype(dtype).reshape(shape),
@@ -489,13 +544,14 @@ def train_basis_exact(
     arithmetic = basis.code if isinstance(basis.code, CircuitCode) else CircuitCode(program)
     blocks = []
     for qubits, steps in separable:
-        trainable = [j for j, i in enumerate(steps) if program.slot[i] not in frozen]
+        slots = [program.slot[i] for i in steps if program.slot[i] is not None]
+        trainable = [s for s, idx in enumerate(slots) if idx not in frozen]
         if not trainable:
             continue
         sub = _block_program(program, qubits, steps)
         code = dataclasses.replace(arithmetic, program=sub, inverse=False)
-        phase = [program.steps[i][0] == "CP" for i in steps]
-        blocks.append((steps, trainable, phase, code))
+        phase = [kind == "CP" for kind, _ in sub.sorted_steps]
+        blocks.append((steps, slots, trainable, phase, code))
     real = all(not jnp.iscomplexobj(x) for x in images) and all(
         not np.any(np.imag(np.asarray(t))) for t in basis.tensors
     )
@@ -507,7 +563,7 @@ def train_basis_exact(
         coded = [_codes(basis, x, budgets, dtype) for x in images]
         loss = sum(tail for _, tail in coded)
         history.append(loss)
-        for steps, trainable, phase, code in blocks:
+        for steps, slots, trainable, phase, code in blocks:
             m = block_correlation(basis, steps, images, [codes for codes, _ in coded])
             # every environment of the block is a contraction of M: what is zero is zero next to it
             scale = float(jnp.linalg.norm(m))
@@ -517,11 +573,11 @@ def train_basis_exact(
                 return _best(tensor, environment, phase=phase[j], real=real, eps=eps, scale=scale)
 
             tensors = list(basis.tensors)
-            block = [tensors[program.slot[i]] for i in steps]
+            block = [tensors[idx] for idx in slots]
             for _ in range(passes):
                 block = _visit(block, m, code=code, trainable=trainable, update=update)
-            for i, t in zip(steps, block):
-                tensors[program.slot[i]] = t
+            for idx, t in zip(slots, block):
+                tensors[idx] = t
             basis = with_tensors(basis, tensors)
         if callback is not None:
             callback(sweep, basis, loss)

@@ -184,10 +184,11 @@ def _crowded_wires(basis) -> tuple[list[int], list[int]]:
     program = _program(basis)
     if program is None:
         return [], []
-    steps = program.sorted_steps
-    counts = Counter(q for kind, qubits in steps if kind != "CP" for q in qubits)
+    counts = Counter(q for kind, qubits in program.steps if kind != "CP" for q in qubits)
     wires = sorted(q for q, count in counts.items() if count > 1)
-    return wires, [i for i, (_, qubits) in enumerate(steps) if set(qubits) & set(wires)]
+    return wires, [
+        i for i, (_, qubits) in enumerate(program.sorted_steps) if set(qubits) & set(wires)
+    ]
 
 
 @dataclass(frozen=True)

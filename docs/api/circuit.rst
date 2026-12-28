@@ -31,6 +31,7 @@ Turns a Yao-style gate list into a program and applies it to an image one gate a
    hadamard_gate
    phase_gate
    cp_gate
+   cx_gate
    u4_gate
    two_registers
    hadamards_then_layers

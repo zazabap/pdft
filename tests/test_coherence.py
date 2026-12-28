@@ -202,6 +202,27 @@ def test_a_gate_on_other_wires_is_free_beside_two_hadamards_on_a_wire():
     assert sampled_flat_modulus(basis, frozen_indices=[0, 1, 2, 3, 4])["holds"]
 
 
+def test_fixed_cx_counts_as_non_diagonal_on_its_wires():
+    """Parameter-free CX gates sit in program.steps (not sorted_steps) and still crowd their wires."""
+    from pdft.circuit.builder import cx_gate
+    from pdft.coherence import _crowded_wires
+
+    class _WithCX(CircuitBasis):
+        @staticmethod
+        def emit(m, n):
+            return [
+                hadamard_gate(1),
+                cx_gate(1, 2),
+                Gate(kind="CP", qubits=(1, 2), tensor=controlled_phase_diag(0.5), phase=0.5),
+                hadamard_gate(2),
+            ]
+
+    basis = _WithCX(1, 1)
+    wires, on_them = _crowded_wires(basis)
+    assert wires == [1, 2]
+    assert sorted(on_them) == list(range(len(basis.tensors)))
+
+
 def test_certificate_is_falsy_when_the_basis_is_not_flat():
     b = _perturb(QFTBasis(m=M, n=N), jax.random.PRNGKey(3), diagonal=False)
     cert = certify_flat_modulus(b, frozen_indices=list(range(len(b.tensors))))
