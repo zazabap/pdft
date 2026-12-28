@@ -9,7 +9,7 @@ import jax
 from ..bases.core import with_tensors
 from ..loss import AbstractLoss, basis_loss
 from ..optimizers import AbstractRiemannianOptimizer, optimize
-from .batched import _at_least_one
+from ._validation import _at_least_one
 from .result import TrainingResult
 
 Array = jax.Array

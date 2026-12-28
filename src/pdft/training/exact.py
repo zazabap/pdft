@@ -63,7 +63,7 @@ from ..circuit.builder import (
     identity_tensor,
 )
 from ..loss import topk_truncate
-from .batched import (
+from ._validation import (
     _at_least_one,
     _check_dataset,
     _check_image_shape,

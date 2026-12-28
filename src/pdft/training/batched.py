@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import dataclasses
 import math
-import operator
 import time
 from collections.abc import Sequence
 
@@ -28,6 +27,12 @@ from ..optimizers import (
     RiemannianAdam,
     RiemannianGD,
     optimize,
+)
+from ._validation import (
+    _at_least_one,
+    _check_dataset,
+    _check_image_shape,
+    _validate_frozen_indices,
 )
 from .adam_step import adam_stepper
 from .eval_loop import evaluate_and_check_early_stop
@@ -57,21 +62,6 @@ def _resolve_optimizer(spec, lr: float, max_grad_norm: float | None):
     raise ValueError(f"unknown optimizer spec: {spec!r}")
 
 
-def _at_least_one(name: str, value: int) -> None:
-    if value < 1:
-        raise ValueError(f"{name} must be >= 1, got {value}")
-
-
-def _check_dataset(dataset: Sequence) -> None:
-    if len(dataset) == 0:
-        raise ValueError("dataset must be non-empty")
-
-
-def _check_image_shape(index: int, image, expected_size: tuple[int, int]) -> None:
-    if image.shape != expected_size:
-        raise ValueError(f"dataset[{index}] has shape {image.shape}, expected {expected_size}")
-
-
 def _validate_batched_args(
     dataset: Sequence,
     epochs: int,
@@ -79,7 +69,7 @@ def _validate_batched_args(
     validation_split: float,
     early_stopping_patience: int,
     warmup_frac: float,
-):
+) -> None:
     _check_dataset(dataset)
     _at_least_one("epochs", epochs)
     _at_least_one("batch_size", batch_size)
@@ -90,47 +80,84 @@ def _validate_batched_args(
         raise ValueError(f"warmup_frac must be in [0, 1), got {warmup_frac}")
 
 
-def _validate_frozen_indices(
-    frozen_indices: list[int] | None, n_tensors: int, holder: str = "basis", held: str = "tensors"
-) -> frozenset:
-    """Validate and normalise ``frozen_indices``.
+def _split_dataset(
+    dataset: Sequence,
+    expected_size: tuple[int, int],
+    validation_split: float,
+    shuffle: bool,
+    rng: np.random.Generator,
+) -> tuple[list[Array], list[Array]]:
+    """Cast, shape-check, and split ``dataset`` into ``(train_imgs, val_imgs)``."""
+    images = []
+    for i, img in enumerate(dataset):
+        arr = jnp.asarray(np.asarray(img), dtype=jnp.complex128)
+        _check_image_shape(i, arr, expected_size)
+        images.append(arr)
+    n_images = len(images)
+    indices = rng.permutation(n_images) if shuffle else np.arange(n_images)
+    n_validation = int(np.clip(round(n_images * validation_split), 0, n_images - 1))
+    val_imgs = [images[i] for i in indices[:n_validation].tolist()]
+    train_imgs = [images[i] for i in indices[n_validation:].tolist()]
+    return train_imgs, val_imgs
 
-    Returns a ``frozenset[int]`` of validated frozen indices (empty set means
-    no freezing).  Raises ``ValueError`` on any violation. ``holder`` and
-    ``held`` word the message for what the indices count.
-    """
-    if frozen_indices is None or len(frozen_indices) == 0:
-        return frozenset()
-    seen: set[int] = set()
-    for raw_i in frozen_indices:
-        if isinstance(raw_i, bool):
-            raise ValueError(
-                f"frozen_indices contains non-integer index {raw_i!r}; "
-                "all indices must be integers."
-            )
-        try:
-            i = operator.index(raw_i)
-        except TypeError as exc:
-            raise ValueError(
-                f"frozen_indices contains non-integer index {raw_i!r}; "
-                "all indices must be integers."
-            ) from exc
-        if i < 0:
-            raise ValueError(
-                f"frozen_indices contains negative index {i}; "
-                f"all indices must be in [0, {n_tensors - 1}]."
-            )
-        if i >= n_tensors:
-            raise ValueError(
-                f"frozen_indices contains out-of-range index {i}; "
-                f"{holder} has {n_tensors} {held} (valid range 0..{n_tensors - 1})."
-            )
-        if i in seen:
-            raise ValueError(
-                f"frozen_indices contains duplicate index {i}; each index must appear at most once."
-            )
-        seen.add(i)
-    return frozenset(seen)
+
+def _make_stepper(
+    spec: RiemannianAdam | RiemannianGD,
+    basis,
+    batch_mean_loss,
+    n_train: int,
+    batch_size: int,
+    n_batches: int,
+    frozen_set: frozenset[int],
+):
+    """Build ``(batches_fn, step_fn)`` for the epoch loop: JIT'd Adam or Armijo GD."""
+    if isinstance(spec, RiemannianAdam):
+        adam_step = adam_stepper(
+            batch_mean_loss,
+            basis.tensors,
+            beta1=spec.beta1,
+            beta2=spec.beta2,
+            eps=spec.eps,
+            max_grad_norm=spec.max_grad_norm,
+            frozen_set=frozen_set,
+        )
+        pad_count = n_batches * batch_size - n_train
+
+        def _batches(imgs: list[Array]) -> list[list[Array]]:
+            # Pad by rotation so every batch is exactly `batch_size`: the
+            # jitted step then sees one shape and compiles once.
+            padded = imgs + imgs[:pad_count]
+            return [padded[b * batch_size : (b + 1) * batch_size] for b in range(n_batches)]
+
+        def _step(tensors: list[Array], batch_imgs: list[Array], lr_t: float, step: int):
+            return adam_step(tensors, jnp.stack(batch_imgs, axis=0), lr_t, step)
+
+        return _batches, _step
+
+    # GD path (Armijo line search). The last batch may be short: nothing
+    # is jitted on the batch shape here.
+    def _batches(imgs: list[Array]) -> list[list[Array]]:
+        return [imgs[start : start + batch_size] for start in range(0, len(imgs), batch_size)]
+
+    def _step(tensors: list[Array], batch_imgs: list[Array], lr_t: float, step: int):
+        stacked = jnp.stack(batch_imgs, axis=0)
+
+        def batch_loss_fn(ts: list[Array]) -> Array:
+            return batch_mean_loss(ts, stacked)
+
+        tensors, step_trace = optimize(
+            dataclasses.replace(spec, lr=lr_t),
+            tensors,
+            batch_loss_fn,
+            jax.grad(batch_loss_fn, argnums=0),
+            max_iter=1,
+            tol=0.0,
+            record_loss=True,
+            frozen_indices=frozen_set,
+        )
+        return tensors, step_trace[-1] if len(step_trace) >= 2 else step_trace[0]
+
+    return _batches, _step
 
 
 def train_basis_batched(
@@ -181,29 +208,14 @@ def train_basis_batched(
     )
     _at_least_one("val_every_k_epochs", val_every_k_epochs)
 
-    expected_size = basis.image_size
-    images = []
-    for i, img in enumerate(dataset):
-        arr = jnp.asarray(np.asarray(img), dtype=jnp.complex128)
-        _check_image_shape(i, arr, expected_size)
-        images.append(arr)
-
     rng = np.random.default_rng(seed)
-    n_images = len(images)
-    indices = rng.permutation(n_images) if shuffle else np.arange(n_images)
-    n_validation = int(np.clip(round(n_images * validation_split), 0, n_images - 1))
-    val_idx = indices[:n_validation].tolist()
-    train_idx = indices[n_validation:].tolist()
-
-    train_imgs = [images[i] for i in train_idx]
-    val_imgs = [images[i] for i in val_idx]
+    train_imgs, val_imgs = _split_dataset(dataset, basis.image_size, validation_split, shuffle, rng)
 
     batch_size = min(batch_size, max(1, len(train_imgs)))
     n_batches = math.ceil(len(train_imgs) / batch_size)
     total_steps = max(1, epochs * n_batches)
 
     _mean_loss = mean_loss(basis, loss)
-
     _val_stacked = jnp.stack(val_imgs, axis=0) if val_imgs else None
     _val_eval = jax.jit(_mean_loss) if val_imgs else None
 
@@ -211,6 +223,11 @@ def train_basis_batched(
         if _val_stacked is None:
             return float("inf")
         return float(_val_eval(tensors, _val_stacked))
+
+    spec = _resolve_optimizer(optimizer, lr=lr_peak, max_grad_norm=max_grad_norm)
+    _batches, _step = _make_stepper(
+        spec, basis, _mean_loss, len(train_imgs), batch_size, n_batches, frozen_set
+    )
 
     current_tensors = [jnp.asarray(t) for t in basis.tensors]
     best_tensors = [jnp.asarray(t) for t in current_tensors]
@@ -221,55 +238,6 @@ def train_basis_batched(
     val_history: list[float] = []
     global_step = 0
     epochs_completed = 0
-
-    # The two optimisers share the epoch loop below. Each supplies how an
-    # epoch's images are cut into batches and what one step does. The
-    # learning rate of `spec` is a placeholder: the schedule sets it per step.
-    spec = _resolve_optimizer(optimizer, lr=lr_peak, max_grad_norm=max_grad_norm)
-    if isinstance(spec, RiemannianAdam):
-        adam_step = adam_stepper(
-            _mean_loss,
-            basis.tensors,
-            beta1=spec.beta1,
-            beta2=spec.beta2,
-            eps=spec.eps,
-            max_grad_norm=spec.max_grad_norm,
-            frozen_set=frozen_set,
-        )
-        pad_count = n_batches * batch_size - len(train_imgs)
-
-        def _batches(imgs: list[Array]) -> list[list[Array]]:
-            # Pad by rotation so every batch is exactly `batch_size`: the
-            # jitted step then sees one shape and compiles once.
-            padded = imgs + imgs[:pad_count]
-            return [padded[b * batch_size : (b + 1) * batch_size] for b in range(n_batches)]
-
-        def _step(tensors: list[Array], batch_imgs: list[Array], lr_t: float, step: int):
-            return adam_step(tensors, jnp.stack(batch_imgs, axis=0), lr_t, step)
-
-    else:
-        # GD path (Armijo line search). The last batch may be short: nothing
-        # is jitted on the batch shape here.
-        def _batches(imgs: list[Array]) -> list[list[Array]]:
-            return [imgs[start : start + batch_size] for start in range(0, len(imgs), batch_size)]
-
-        def _step(tensors: list[Array], batch_imgs: list[Array], lr_t: float, step: int):
-            stacked = jnp.stack(batch_imgs, axis=0)
-
-            def batch_loss_fn(ts: list[Array]) -> Array:
-                return _mean_loss(ts, stacked)
-
-            tensors, step_trace = optimize(
-                dataclasses.replace(spec, lr=lr_t),
-                tensors,
-                batch_loss_fn,
-                jax.grad(batch_loss_fn, argnums=0),
-                max_iter=1,
-                tol=0.0,
-                record_loss=True,
-                frozen_indices=frozen_set,
-            )
-            return tensors, step_trace[-1] if len(step_trace) >= 2 else step_trace[0]
 
     t0 = time.perf_counter()
     for epoch in range(epochs):
@@ -311,7 +279,6 @@ def train_basis_batched(
             break
 
     elapsed = time.perf_counter() - t0
-
     return TrainingResult(
         basis=with_tensors(basis, best_tensors),
         loss_history=loss_history,
