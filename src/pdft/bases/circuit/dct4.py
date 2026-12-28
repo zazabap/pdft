@@ -49,7 +49,7 @@ qubits); no entanglement between blocks.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import jax
 import jax.numpy as jnp
@@ -65,11 +65,13 @@ from ...circuit.builder import (
     hadamard_gate,
     two_registers,
 )
+from ..core import CircuitBasis
 
 Array = jax.Array
 
 
 __all__ = [
+    "DCT4Basis",
     "_dct4_gates_1d",
     "dct4_code",
     "dct4_ft_mat",
@@ -249,3 +251,48 @@ def dct4_code(
 
 # The DCT-IV spellings of ``ft_mat`` / ``ift_mat``; see ``pdft.bases.circuit.qft``.
 dct4_ft_mat = dct4_ift_mat = apply_circuit
+
+
+class DCT4Basis(CircuitBasis):
+    """DCT-IV tensor-network basis: the real-orthogonal, ancilla-free analogue
+    of :class:`QFTBasis`.
+
+    The gates are emitted by :func:`pdft.bases.circuit.dct4.dct4_gates`; at
+    initialization the forward operator is the bit-reversed orthonormal DCT-IV
+    per dimension, and since DCT-IV is self-inverse the basis reconstructs
+    exactly. ``tensors`` holds every gate (the affine ``R_y`` rotation layer,
+    the branch Hadamards, the mirror-``Q`` CNOT permutations and the ``Delta``
+    sign), each a learnable leaf on the manifold the optimiser picks from its
+    values (U(2) / U(4) / phase). The gate tensors are exactly real: stored
+    complex128, each with a zero imaginary part. So the operator is the DCT-IV
+    at init, then relaxed, as QFT relaxes within U.
+
+    Training on real images stays real-orthogonal, as it does for
+    ``RealRichBasis``: the gradients are exactly real, so every tensor keeps
+    a zero imaginary part and the transform of a real image is real. The
+    ``Delta`` signs do not move there (a real gradient has no component along
+    the phase manifold at ``+-1``). Complex images make the tensors complex,
+    and a trained ``DCT4Basis`` is then unitary, not real.
+    ``parametrization`` selects ``"o4"`` (default, dense ``U4`` twiddles and
+    CNOTs), ``"controlled"`` (``CRY`` twiddles + dense ``U4`` CNOTs), or
+    ``"fixed_fan"`` (``CRY`` twiddles + fixed parameter-free ``CX`` mirror fans
+    fused into conditional axis flips).
+
+    ``fan_merged=True`` merges consecutive inter-level CNOT fans via
+    ``P_{k+1} P_k = CNOT(Q(k) -> Q(k+1)) P_{k+1}``, cutting
+    ``(w - 1)(w - 2) / 2`` interior CNOT gates per ``w``-qubit register while
+    producing the exact same DCT-IV operator at initialization.
+    """
+
+    def __init__(
+        self,
+        m: int,
+        n: int,
+        tensors: Sequence[Array] | None = None,
+        code: object | None = None,
+        inv_code: object | None = None,
+        parametrization: str = "o4",
+        fan_merged: bool = False,
+    ):
+        gates = dct4_gates(m, n, parametrization=parametrization, fan_merged=fan_merged)
+        self._init(gates, m, n, tensors, code, inv_code)

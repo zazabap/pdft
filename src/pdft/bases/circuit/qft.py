@@ -30,6 +30,7 @@ from ...circuit.builder import (
     hadamard_gate,
     two_registers,
 )
+from ..core import CircuitBasis
 
 Array = jax.Array
 
@@ -37,6 +38,7 @@ Array = jax.Array
 # Re-export canonical primitives (imported by tests / external callers)
 __all__ = [
     "HADAMARD",
+    "QFTBasis",
     "_qft_gates_1d",
     "controlled_phase_diag",
     "ft_mat",
@@ -90,3 +92,10 @@ def qft_code(m: int, n: int, *, inverse: bool = False) -> tuple[Callable[..., Ar
 # Julia's names for applying a circuit to an image. The inverse is the same
 # call with the inverse code and conjugated tensors, so one function is both.
 ft_mat = ift_mat = apply_circuit
+
+
+class QFTBasis(CircuitBasis):
+    """QFT tensor-network basis. Mirror of `ParametricDFT.jl/src/basis.jl::QFTBasis`."""
+
+    emit = staticmethod(qft_gates)
+    freezes_to_blocked = True

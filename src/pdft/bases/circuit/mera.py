@@ -20,11 +20,13 @@ from ...circuit.builder import (
     hadamards_then_layers,
     select_last_n_cp_indices,
 )
+from ._shared import _LayeredBasis
 
 Array = jax.Array
 
 
 __all__ = [
+    "MERABasis",
     "extract_mera_phases",
     "get_mera_gate_indices",
     "mera_code",
@@ -135,3 +137,13 @@ def mera_code(
     )
     code, tensors = compile_circuit(gates, m, n, inverse=inverse)
     return code, tensors, n_row_gates, n_col_gates
+
+
+class MERABasis(_LayeredBasis):
+    """2D MERA basis. Each dimension with >=2 qubits must be a power of 2.
+
+    Mirror of upstream src/basis.jl:840-1070.
+    """
+
+    layered = staticmethod(mera_gates)
+    gates_per_register = staticmethod(_n_mera_gates)

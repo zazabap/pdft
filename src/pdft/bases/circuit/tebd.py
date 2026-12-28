@@ -30,11 +30,13 @@ from ...circuit.builder import (
     hadamards_then_layers,
     select_last_n_cp_indices,
 )
+from ._shared import _LayeredBasis
 
 Array = jax.Array
 
 
 __all__ = [
+    "TEBDBasis",
     "extract_tebd_phases",
     "get_tebd_gate_indices",
     "tebd_code",
@@ -113,3 +115,13 @@ def tebd_code(
     )
     code, tensors = compile_circuit(gates, m, n, inverse=inverse)
     return code, tensors, n_row_gates, n_col_gates
+
+
+class TEBDBasis(_LayeredBasis):
+    """2D TEBD basis with row + column rings of controlled-phase gates.
+
+    Mirror of upstream src/basis.jl:600-745.
+    """
+
+    layered = staticmethod(tebd_gates)
+    gates_per_register = staticmethod(_n_tebd_gates)
