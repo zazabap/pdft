@@ -21,7 +21,9 @@ from pdft.circuit.builder import (
     apply_circuit,
     apply_program,
     compile_program,
+    controlled,
     cp_gate,
+    cx_gate,
 )
 
 from ..helpers import (
@@ -292,12 +294,13 @@ OPT_IN_ARITHMETICS = (
     "make",
     [
         lambda: pdft.DCT4Basis(3, 2, parametrization="controlled"),
+        lambda: pdft.DCT4Basis(3, 2, parametrization="fixed_fan", fan_merged=True),
         lambda: pdft.DCT4Basis(2, 2, parametrization="o4"),
         lambda: pdft.RichBasis(3, 2),
         lambda: pdft.TEBDBasis(2, 2, seed=1, parametrization="u4"),
         lambda: pdft.QFTBasis(2, 2),
     ],
-    ids=["dct4_ctl", "dct4_o4", "rich", "tebd_u4", "qft"],
+    ids=["dct4_ctl", "dct4_fixed_fan_merged", "dct4_o4", "rich", "tebd_u4", "qft"],
 )
 def test_opt_in_arithmetics_match_default_forward_inverse_and_grad(make, options):
     """``slices_u4`` and ``merge_ladders`` agree with the default arithmetic on
@@ -400,3 +403,77 @@ def test_merge_ladders_touches_the_image_once_per_ladder():
                     for eq in _equations(graph)
                 )
                 assert full_stacks == expected, (name, inverse, merged)
+
+
+def test_cx_gates_match_dense_cnot_in_both_directions():
+    """Parameter-free CX gates agree with dense U4 CNOT tensors everywhere, including
+    when interleaved with CP runs, H, CRY, and U4 gates, and when cancelling repeats."""
+    bit_flip = jnp.asarray([[0.0, 1.0], [1.0, 0.0]], dtype=jnp.complex128)
+    cnot_u4 = controlled(bit_flip)
+
+    def u4_cnot(c, t):
+        return Gate(kind="U4", qubits=(c, t), tensor=cnot_u4, phase=0.0)
+
+    cry = Gate(kind="CRY", qubits=(2, 1), tensor=HADAMARD, phase=0.0)
+    # Leading fan with a duplicate target (XOR cancels 3->1), middle CP run,
+    # mixed gates, trailing fan on a different control.
+    cx_gates = [
+        cx_gate(3, 1),
+        cx_gate(3, 2),
+        cx_gate(3, 1),
+        cp_gate(2, 1, 0.4),
+        cp_gate(3, 2, 0.9),
+        *small_circuit(),
+        cry,
+        cx_gate(1, 2),
+        cx_gate(1, 3),
+        cx_gate(2, 3),
+    ]
+    u4_gates = [
+        u4_cnot(3, 1),
+        u4_cnot(3, 2),
+        u4_cnot(3, 1),
+        cp_gate(2, 1, 0.4),
+        cp_gate(3, 2, 0.9),
+        *small_circuit(),
+        cry,
+        u4_cnot(1, 2),
+        u4_cnot(1, 3),
+        u4_cnot(2, 3),
+    ]
+    prog_cx, tensors_cx = compile_program(cx_gates, 2, 1)
+    prog_u4, tensors_u4 = compile_program(u4_gates, 2, 1)
+
+    assert prog_cx.tensor_indices(kind="CX") == []
+    assert len(prog_cx.sorted_steps) == len(tensors_cx) == len(tensors_u4) - 6
+    assert sum(s is None for s in prog_cx.slot) == 6
+
+    x = complex_image((3, 4, 2), seed=19)
+    for inverse in (False, True):
+        got = apply_program(prog_cx, tensors_cx, x, inverse=inverse)
+        ref = apply_program(prog_u4, tensors_u4, x, inverse=inverse)
+        np.testing.assert_allclose(got, ref, rtol=1e-13, atol=1e-13)
+
+
+def test_cx_fan_fuses_into_one_flip_and_cancels_self_inverse_pairs():
+    """Consecutive CX gates sharing one control wire emit a single ``rev`` (jnp.flip),
+    and a duplicated pair cancels to zero flips."""
+    fan = [cx_gate(4, 1), cx_gate(4, 2), cx_gate(4, 3)]
+    program, tensors = compile_program(fan, 2, 2)
+    assert tensors == []
+    x = complex_image((4, 4), seed=21)
+    for inverse in (False, True):
+        for name, graph in _graphs(program, tensors, x, inverse=inverse).items():
+            revs = sum(eq.primitive.name == "rev" for eq in _equations(graph))
+            assert revs == 1, (name, inverse)
+
+    # Self-inverse pair cancels completely: zero flips, exact identity.
+    cancel_prog, _ = compile_program([cx_gate(4, 2), cx_gate(4, 2)], 2, 2)
+    graph = _graphs(cancel_prog, [], x)["code"]
+    assert sum(eq.primitive.name == "rev" for eq in _equations(graph)) == 0
+    np.testing.assert_array_equal(apply_program(cancel_prog, [], x), x)
+
+    # Hand-built Program with invalid self-control CX is refused clearly.
+    bad = Program(1, 1, (("CX", (1, 1)),), (None,))
+    with pytest.raises(ValueError, match="control and target qubits must differ"):
+        CircuitCode(bad)(x[:2, :2].reshape(2, 2))

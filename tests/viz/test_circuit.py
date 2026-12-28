@@ -134,3 +134,10 @@ def test_special_gate_kinds_and_custom_axes():
     fig3 = plot_circuit(with_tensors(ctl, complex_tensors))
     assert fig3 is not None
     plt.close(fig3)
+
+    # Fixed-fan DCT4 exercises parameter-free CX steps in both default and drift modes.
+    ff = pdft.DCT4Basis(3, 2, parametrization="fixed_fan")
+    ff_moved = with_tensors(ff, [t * jnp.exp(0.15j) for t in ff.tensors])
+    fig4 = plot_circuit(ff_moved, reference=ff)
+    assert len(fig4.axes) == 2
+    plt.close(fig4)

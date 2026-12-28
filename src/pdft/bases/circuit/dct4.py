@@ -61,6 +61,7 @@ from ...circuit.builder import (
     check_qubits,
     compile_circuit,
     controlled,
+    cx_gate,
     hadamard_gate,
     two_registers,
 )
@@ -102,12 +103,16 @@ def _cry_u4(theta: float) -> Array:
     return controlled(_ry(theta))
 
 
-# The two forms of the affine twiddle, as ``(kind, tensor(theta))``. "o4" is
-# the dense controlled rotation, trained as a whole two-qubit gate.
-# "controlled" keeps only the (2, 2) rotation block as the trainable leaf: the
-# builder's ``CRY`` kind applies it where the control is 1, so the structure
-# is fixed and the leaf has one angle.
-_TWIDDLES = {"o4": ("U4", _cry_u4), "controlled": ("CRY", _ry)}
+# The forms of the affine twiddle, as ``(kind, tensor(theta))``. "o4" is the
+# dense controlled rotation, trained as a whole two-qubit gate. "controlled"
+# keeps only the (2, 2) rotation block as the trainable leaf (with dense U4
+# CNOT fans). "fixed_fan" additionally keeps the mirror-Q CNOT fans as fixed
+# parameter-free ``CX`` gates (fused into one conditional axis flip per fan).
+_TWIDDLES = {
+    "o4": ("U4", _cry_u4),
+    "controlled": ("CRY", _ry),
+    "fixed_fan": ("CRY", _ry),
+}
 
 
 def _dct4_gates_1d(
@@ -133,6 +138,11 @@ def _dct4_gates_1d(
     def Q(q: int) -> int:
         return offset + n_qubits - q
 
+    def cnot(ctrl: int, tgt: int) -> Gate:
+        if parametrization == "fixed_fan":
+            return cx_gate(ctrl, tgt)
+        return Gate(kind="U4", qubits=(ctrl, tgt), tensor=_cnot_u4(), phase=0.0)
+
     kind, twiddle = _TWIDDLES[parametrization]
     gates: list[Gate] = []
 
@@ -143,12 +153,12 @@ def _dct4_gates_1d(
         b = k
         lower = list(range(k + 1, n_qubits))
         # Q: pair-layout permutation — controlled bit-complement of the lower
-        # register (exact CNOT at init; a learnable leaf like every gate).
+        # register (fixed CX fan for "fixed_fan"; learnable U4 leaf otherwise).
         # When fan_merged is True, Q_k for k > 0 was already emitted at the
         # junction after level k - 1.
         if not (fan_merged and k > 0):
             for q in lower:
-                gates.append(Gate(kind="U4", qubits=(Q(b), Q(q)), tensor=_cnot_u4(), phase=0.0))
+                gates.append(cnot(Q(b), Q(q)))
         # T: affine R_y phase-gradient (one base R_y on b, one CR_y per lower bit)
         base = np.pi / (2 * size)
         gates.append(Gate(kind="H", qubits=(Q(b),), tensor=_ry(base), phase=float(base)))
@@ -167,11 +177,11 @@ def _dct4_gates_1d(
         # (emitted chronologically as P_{k+1} followed by CX(k -> k+1)).
         if fan_merged and k <= n_qubits - 3:
             for q in range(k + 2, n_qubits):
-                gates.append(Gate(kind="U4", qubits=(Q(k + 1), Q(q)), tensor=_cnot_u4(), phase=0.0))
-            gates.append(Gate(kind="U4", qubits=(Q(b), Q(k + 1)), tensor=_cnot_u4(), phase=0.0))
+                gates.append(cnot(Q(k + 1), Q(q)))
+            gates.append(cnot(Q(b), Q(k + 1)))
         else:
             for q in lower:
-                gates.append(Gate(kind="U4", qubits=(Q(b), Q(q)), tensor=_cnot_u4(), phase=0.0))
+                gates.append(cnot(Q(b), Q(q)))
         # recurse on the lower register (uncontrolled)
         level(k + 1)
         # D: Delta sign  +  H: branch Hadamard merge
@@ -192,19 +202,29 @@ def dct4_gates(
 ) -> list[Gate]:
     """The gate sequence of the 2D DCT-IV on (2^m, 2^n) images.
 
-    ``parametrization`` selects how the affine twiddle is stored: ``"o4"``
-    (default) emits a dense ``(2, 2, 2, 2)`` controlled-R_y trained on O(4);
-    ``"controlled"`` emits a single-angle ``CRY`` gate whose trainable leaf is
-    a ``(2, 2)`` block on O(2) (the mirror-Q CNOTs stay dense U4).
+    ``parametrization`` selects how the affine twiddle and mirror-Q CNOT fans
+    are stored:
+
+    - ``"o4"`` (default): dense ``(2, 2, 2, 2)`` controlled-R_y and CNOT gates
+      trained on O(4).
+    - ``"controlled"``: single-angle ``CRY`` twiddles whose trainable leaf is a
+      ``(2, 2)`` block on O(2), while the mirror-Q CNOTs stay dense ``U4``.
+    - ``"fixed_fan"``: ``CRY`` twiddles plus parameter-free fixed ``CX`` fans
+      that fuse into a single conditional ``jnp.flip`` per fan (dramatically
+      faster and lower memory on GPUs while training only rotations, signs, and
+      branch Hadamards).
 
     ``fan_merged=True`` merges consecutive inter-level CNOT fans via
     ``P_{k+1} P_k = CNOT(Q(k) -> Q(k+1)) P_{k+1}``, cutting
     ``(w - 1)(w - 2) / 2`` interior CNOT gates per ``w``-qubit register while
-    reproducing the exact same DCT-IV operator at initialisation.
+    reproducing the exact same DCT-IV operator at initialisation. Composes with
+    all three parametrizations (including ``"fixed_fan"``).
     """
     check_qubits(m, n)
     if parametrization not in _TWIDDLES:
-        raise ValueError(f"parametrization must be 'o4' or 'controlled', got {parametrization!r}")
+        raise ValueError(
+            f"parametrization must be one of {tuple(_TWIDDLES)}, got {parametrization!r}"
+        )
     return two_registers(
         lambda n_qubits, offset: _dct4_gates_1d(
             n_qubits, offset, parametrization, fan_merged=fan_merged

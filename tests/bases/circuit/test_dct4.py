@@ -215,7 +215,7 @@ def test_controlled_gradient_flows_to_2x2_leaves():
 # ---------- fan_merged (Proposition 1) ----------
 
 
-@pytest.mark.parametrize("parametrization", ["o4", "controlled"])
+@pytest.mark.parametrize("parametrization", ["o4", "controlled", "fixed_fan"])
 @pytest.mark.parametrize("m,n", [(1, 1), (1, 3), (2, 2), (3, 2), (4, 4)])
 def test_fan_merged_matches_unmerged_at_init(parametrization, m, n):
     pic = _rand_pic_c(m, n, seed=10 * m + n)
@@ -247,7 +247,7 @@ def test_fan_merged_gate_counts(parametrization):
     )
 
 
-@pytest.mark.parametrize("parametrization", ["o4", "controlled"])
+@pytest.mark.parametrize("parametrization", ["o4", "controlled", "fixed_fan"])
 def test_fan_merged_stays_exactly_real_under_adam(parametrization):
     def max_imag(basis):
         return max(float(jnp.max(jnp.abs(jnp.imag(t)))) for t in basis.tensors)
@@ -269,3 +269,57 @@ def test_fan_merged_stays_exactly_real_under_adam(parametrization):
     assert float(jnp.max(jnp.abs(jnp.imag(trained.forward_transform(images[0]))))) == 0.0
     moved = [float(jnp.max(jnp.abs(a - b))) for a, b in zip(trained.tensors, basis.tensors)]
     assert max(moved) > 1e-2
+
+
+# ---------- fixed_fan parametrization ----------
+
+
+@pytest.mark.parametrize("fan_merged", [False, True])
+@pytest.mark.parametrize("m,n", [(1, 1), (1, 3), (2, 2), (3, 2), (4, 4)])
+def test_fixed_fan_matches_o4_and_roundtrips(m, n, fan_merged):
+    pic = _rand_pic_c(m, n, seed=20 * m + n)
+    b_o4 = DCT4Basis(m, n, fan_merged=fan_merged)
+    b_ff = DCT4Basis(m, n, parametrization="fixed_fan", fan_merged=fan_merged)
+    out_o4 = b_o4.forward_transform(pic)
+    out_ff = b_ff.forward_transform(pic)
+    assert jnp.allclose(out_ff, out_o4, atol=1e-13)
+    assert jnp.allclose(b_ff.inverse_transform(out_ff), pic, atol=1e-12)
+    # Zero dense U4 gates remain; all fans are parameter-free CX steps.
+    assert b_ff.program.tensor_indices(kind="U4") == []
+    assert b_ff.program.tensor_indices(kind="CX") == []
+    saved = ((m - 1) * (m - 2) // 2 + (n - 1) * (n - 2) // 2) if fan_merged else 0
+    expected_cx = m * (m - 1) + n * (n - 1) - saved
+    assert sum(kind == "CX" for kind, _ in b_ff.program.steps) == expected_cx
+    assert len(b_o4.tensors) - len(b_ff.tensors) == expected_cx
+
+
+def test_fixed_fan_stays_real_under_adam_and_exact_training():
+    def max_imag(basis):
+        return max(float(jnp.max(jnp.abs(jnp.imag(t)))) for t in basis.tensors)
+
+    basis = DCT4Basis(3, 2, parametrization="fixed_fan", fan_merged=True)
+    assert max_imag(basis) == 0.0
+    rng = np.random.default_rng(11)
+    images = [jnp.asarray(rng.standard_normal(basis.image_size)) for _ in range(4)]
+
+    adam = pdft.train_basis_batched(
+        basis,
+        dataset=images,
+        loss=pdft.L1Norm(),
+        epochs=6,
+        batch_size=2,
+        optimizer=pdft.RiemannianAdam(lr=0.01),
+        validation_split=0.0,
+    ).basis
+    assert max_imag(adam) == 0.0
+    assert float(jnp.max(jnp.abs(jnp.imag(adam.forward_transform(images[0]))))) == 0.0
+    assert max(float(jnp.max(jnp.abs(a - b))) for a, b in zip(adam.tensors, basis.tensors)) > 1e-2
+
+    exact_res = pdft.train_basis_exact(basis, dataset=images, k=6, sweeps=3, passes=2)
+    assert max_imag(exact_res.basis) == 0.0
+    assert exact_res.loss_history[-1] <= exact_res.loss_history[0] + 1e-10
+
+
+def test_dct4_rejects_unknown_parametrization():
+    with pytest.raises(ValueError, match="parametrization must be one of"):
+        DCT4Basis(2, 2, parametrization="unknown")

@@ -80,6 +80,8 @@ def _schedule_columns(steps: tuple[tuple[str, tuple[int, ...]], ...], compact: b
 
 def _classify_gate(kind: str, qubits: tuple[int, ...], tensor, m: int) -> tuple[str, str]:
     """Return ``(style_key, short_label)`` for a gate from its program kind and tensor."""
+    if kind == "CX":
+        return "CX", "⊕"
     arr = np.asarray(tensor)
     if kind == "H":
         if arr.shape == (2, 2) and np.allclose(arr, _HADAMARD_NP, atol=1e-6):
@@ -354,8 +356,8 @@ def plot_circuit(
     for step_idx, ((kind, qubits), col) in enumerate(zip(program.steps, columns)):
         counts[kind] = counts.get(kind, 0) + 1
         slot = program.slot[step_idx]
-        tensor = basis.tensors[slot]
-        is_frozen = slot in frozen_set
+        tensor = None if slot is None else basis.tensors[slot]
+        is_frozen = slot is not None and slot in frozen_set
         any_frozen = any_frozen or is_frozen
 
         style_key, label = _classify_gate(kind, qubits, tensor, program.m)
@@ -364,11 +366,12 @@ def plot_circuit(
             legend_seen[legend_label] = (base_face, base_edge)
 
         if drifts is not None:
-            rgba = drift_cmap(drift_norm(drifts[slot]))
+            drift = 0.0 if slot is None else drifts[slot]
+            rgba = drift_cmap(drift_norm(drift))
             facecolor = rgba
             edgecolor = "#334155"
             textcolor = _text_color_for(rgba)
-            line_color = "#475569" if drifts[slot] == 0.0 else rgba
+            line_color = "#475569" if drift == 0.0 else rgba
         else:
             facecolor = base_face
             edgecolor = base_edge

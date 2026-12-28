@@ -248,7 +248,12 @@ def plot_basis_atoms(
 
 def _is_separable_circuit(basis) -> bool:
     program = getattr(basis, "program", None)
-    return program is not None and not program.tensor_indices(register="both")
+    if program is None:
+        return False
+    return not any(
+        any(q <= program.m for q in qubits) and not all(q <= program.m for q in qubits)
+        for _, qubits in program.steps
+    )
 
 
 def _register_operators(basis, frame: Callable | None = None) -> tuple[np.ndarray, np.ndarray]:
@@ -263,6 +268,7 @@ def _register_operators(basis, frame: Callable | None = None) -> tuple[np.ndarra
         w = program.m if is_row else program.n
         offset = 0 if is_row else program.m
         steps = []
+        slots: list[int | None] = []
         tensors = []
         for idx, (kind, qubits) in enumerate(program.steps):
             in_reg = (
@@ -272,8 +278,13 @@ def _register_operators(basis, frame: Callable | None = None) -> tuple[np.ndarra
             )
             if in_reg:
                 steps.append((kind, tuple(q - offset for q in qubits)))
-                tensors.append(basis.tensors[program.slot[idx]])
-        sub = Program(w, 0, tuple(steps), tuple(range(len(steps))))
+                slot = program.slot[idx]
+                if slot is None:
+                    slots.append(None)
+                else:
+                    slots.append(len(tensors))
+                    tensors.append(basis.tensors[slot])
+        sub = Program(w, 0, tuple(steps), tuple(slots))
         eye = jnp.eye(2**w, dtype=jnp.complex128).reshape(2**w, 2**w, 1)
         if frame is not None:
             eye = frame(eye)

@@ -14,6 +14,7 @@ from pdft.circuit.builder import (
     check_qubits,
     controlled_phase_diag,
     cp_gate,
+    cx_gate,
     extract_phases,
     hadamard_gate,
     hadamards_then_layers,
@@ -75,8 +76,17 @@ def test_identity_tensors_make_every_gate_kind_do_nothing(inverse):
     np.testing.assert_allclose(
         CircuitCode(program, inverse=inverse)(*tensors, pic), pic, rtol=0, atol=1e-14
     )
+    with pytest.raises(ValueError, match="fixed parameter-free gate"):
+        identity_tensor("CX")
     with pytest.raises(AssertionError, match="unknown gate kind: SWAP"):
         identity_tensor("SWAP")
+
+
+def test_cx_gate_is_parameter_free_and_checks_qubits():
+    g = cx_gate(3, 1)
+    assert (g["kind"], g["qubits"], g["tensor"], g["phase"]) == ("CX", (3, 1), None, 0.0)
+    with pytest.raises(ValueError, match="control and target qubits must differ"):
+        cx_gate(2, 2)
 
 
 def test_two_registers_puts_columns_after_rows():

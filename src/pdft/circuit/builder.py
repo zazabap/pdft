@@ -45,11 +45,18 @@ def controlled_phase_diag(phi: float) -> Array:
     )
 
 
-# The gate kinds, each with the shape of the tensor it stores. "H" is any
-# one-qubit gate (it starts as a Hadamard or a rotation), "CP" a diagonal
-# two-qubit gate in compact 2x2 form, "U4" a dense two-qubit gate and "CRY" a
-# one-qubit block applied where the control is 1.
-GATE_SHAPES = {"H": (2, 2), "CP": (2, 2), "U4": (2, 2, 2, 2), "CRY": (2, 2)}
+# The gate kinds, each with the shape of the tensor it stores (``None`` for
+# parameter-free fixed gates). "H" is any one-qubit gate (it starts as a
+# Hadamard or a rotation), "CP" a diagonal two-qubit gate in compact 2x2 form,
+# "U4" a dense two-qubit gate, "CRY" a one-qubit block applied where the
+# control is 1, and "CX" a fixed parameter-free CNOT (control -> target).
+GATE_SHAPES: dict[str, tuple[int, ...] | None] = {
+    "H": (2, 2),
+    "CP": (2, 2),
+    "U4": (2, 2, 2, 2),
+    "CRY": (2, 2),
+    "CX": None,
+}
 GATE_KINDS = tuple(GATE_SHAPES)
 REGISTERS = ("row", "column", "both")
 
@@ -59,14 +66,14 @@ class Gate(TypedDict):
 
     ``kind`` is one of ``GATE_KINDS``; ``qubits`` are the wires it acts on;
     ``tensor`` is its tensor, which every emitter gives the shape
-    ``GATE_SHAPES[kind]``. ``phase`` is the
-    angle the gate was built from, 0.0 when it has none. It is a record for
-    the reader: what is applied is the tensor.
+    ``GATE_SHAPES[kind]`` (``None`` for parameter-free gates such as ``"CX"``).
+    ``phase`` is the angle the gate was built from, 0.0 when it has none. It is
+    a record for the reader: what is applied is the tensor.
     """
 
     kind: str
     qubits: tuple[int, ...]
-    tensor: Array
+    tensor: Array | None
     phase: float
 
 
@@ -106,14 +113,23 @@ def identity_tensor(kind: str) -> Array:
         return controlled_phase_diag(0.0)  # all ones: the compact form of diag(1, 1, 1, 1)
     if kind == "U4":
         return controlled(jnp.eye(2, dtype=jnp.complex128))
-    if kind in GATE_SHAPES:
+    if kind in ("H", "CRY"):
         return jnp.eye(2, dtype=jnp.complex128)
+    if kind == "CX":
+        raise ValueError("CX is a fixed parameter-free gate and has no tensor")
     raise AssertionError(f"unknown gate kind: {kind}")
 
 
 def hadamard_gate(q: int) -> Gate:
     """A Hadamard on qubit ``q``."""
     return Gate(kind="H", qubits=(q,), tensor=HADAMARD, phase=0.0)
+
+
+def cx_gate(q_ctrl: int, q_tgt: int) -> Gate:
+    """A fixed parameter-free CNOT (control ``q_ctrl``, target ``q_tgt``)."""
+    if q_ctrl == q_tgt:
+        raise ValueError(f"CX control and target qubits must differ, got {q_ctrl}")
+    return Gate(kind="CX", qubits=(q_ctrl, q_tgt), tensor=None, phase=0.0)
 
 
 _PHASE_FORMS = {"cp": ("CP", controlled_phase_diag), "u4": ("U4", u4_from_phase)}
@@ -228,13 +244,13 @@ class Program:
     m: int
     n: int
     steps: tuple[tuple[str, tuple[int, ...]], ...]
-    slot: tuple[int, ...]
+    slot: tuple[int | None, ...]
 
     @property
     def sorted_steps(self) -> tuple[tuple[str, tuple[int, ...]], ...]:
-        """``(kind, qubits)`` of each tensor, in the order the tensor list stores them."""
-        by_slot = dict(zip(self.slot, self.steps))
-        return tuple(by_slot[i] for i in range(len(self.steps)))
+        """``(kind, qubits)`` of each stored tensor, in the order the tensor list stores them."""
+        by_slot = {s: step for s, step in zip(self.slot, self.steps) if s is not None}
+        return tuple(by_slot[i] for i in range(len(by_slot)))
 
     def tensor_indices(self, kind: str | None = None, register: str | None = None) -> list[int]:
         """Positions in the stored tensor list of the gates of one kind, on one register, or both.
@@ -263,12 +279,14 @@ class Program:
 
 def compile_program(gates: list[Gate], m: int, n: int) -> tuple[Program, list[Array]]:
     """The program of a gate sequence on ``m + n`` qubits, and its tensors in stored order."""
-    perm = _hadamard_first_perm([g["tensor"] for g in gates])
-    slot = [0] * len(gates)
-    for position, step in enumerate(perm):
-        slot[step] = position
+    param_steps = [i for i, g in enumerate(gates) if g["tensor"] is not None]
+    perm = _hadamard_first_perm([gates[i]["tensor"] for i in param_steps])
+    slot: list[int | None] = [None] * len(gates)
+    for position, local_idx in enumerate(perm):
+        slot[param_steps[local_idx]] = position
     steps = tuple((g["kind"], tuple(g["qubits"])) for g in gates)
-    return Program(m, n, steps, tuple(slot)), [gates[step]["tensor"] for step in perm]
+    tensors = [gates[param_steps[local_idx]]["tensor"] for local_idx in perm]
+    return Program(m, n, steps, tuple(slot)), tensors
 
 
 def _axis_of_qubit(q: int, m: int, n: int) -> int:
@@ -404,6 +422,16 @@ def _flush_ladder(
     return jnp.stack([M[0, 0] * a + M[0, 1] * b, M[1, 0] * a + M[1, 1] * b], axis=ax_t)
 
 
+def _flush_cx_fan(pic: Array, ax_c: int, targets: set[int]) -> Array:
+    """Apply a consecutive run of ``CX`` gates sharing control axis ``ax_c`` in one flip pass."""
+    if not targets:
+        return pic
+    passed = jnp.take(pic, 0, axis=ax_c)
+    shifted = tuple(ax_t if ax_t < ax_c else ax_t - 1 for ax_t in sorted(targets))
+    flipped = jnp.flip(jnp.take(pic, 1, axis=ax_c), axis=shifted)
+    return jnp.stack([passed, flipped], axis=ax_c)
+
+
 def _walk(code: CircuitCode, tensors: tuple, pic: Array, lead: int = 0) -> Array:
     """Apply ``code`` to ``pic`` one gate at a time.
 
@@ -435,6 +463,10 @@ def _walk(code: CircuitCode, tensors: tuple, pic: Array, lead: int = 0) -> Array
     ``(2, 2)`` matrix field over its control wires before touching the image
     once. Unlike ``merge_diagonals``, the factors are multiplied in execution
     order, so the collapse is exact even for non-commuting 2x2 gates.
+
+    Consecutive parameter-free ``CX`` gates sharing a control wire commute and
+    are fused into a single conditional ``jnp.flip`` pass over their XOR-net
+    target axes (``_flush_cx_fan``).
     """
     program, inverse, slices = code.program, code.inverse, code.slices
     slices_u4, merge_ladders = code.slices_u4, code.merge_ladders
@@ -442,11 +474,32 @@ def _walk(code: CircuitCode, tensors: tuple, pic: Array, lead: int = 0) -> Array
     diagonal = None  # the gates of the current CP run, multiplied together
     ladder_ax: int | None = None
     ladder: list[tuple[int | None, Array]] = []
+    cx_ctrl: int | None = None
+    cx_targets: set[int] = set()
     order = range(len(program.steps))
     for i in reversed(order) if inverse else order:
         kind, qubits = program.steps[i]
-        T = tensors[program.slot[i]]
         axes = [lead + _axis_of_qubit(q, m, n) for q in qubits]
+        if kind == "CX":
+            ax_c, ax_t = axes
+            if ax_c == ax_t:
+                raise ValueError(f"CX control and target qubits must differ, got {qubits[0]}")
+            if ladder:
+                pic = _flush_ladder(pic, ladder_ax, ladder, inverse, slices)
+                ladder, ladder_ax = [], None
+            if diagonal is not None:
+                pic, diagonal = pic * diagonal, None
+            if cx_ctrl is not None and cx_ctrl != ax_c:
+                pic = _flush_cx_fan(pic, cx_ctrl, cx_targets)
+                cx_targets.clear()
+            cx_ctrl = ax_c
+            cx_targets.symmetric_difference_update((ax_t,))
+            continue
+        if cx_ctrl is not None:
+            pic = _flush_cx_fan(pic, cx_ctrl, cx_targets)
+            cx_ctrl = None
+            cx_targets.clear()
+        T = tensors[program.slot[i]]
         if merge_ladders and kind in ("H", "CRY"):
             ax_t = axes[0] if kind == "H" else axes[1]
             ax_c = None if kind == "H" else axes[0]
@@ -485,6 +538,8 @@ def _walk(code: CircuitCode, tensors: tuple, pic: Array, lead: int = 0) -> Array
             pic = _apply_cry(pic, axes[0], axes[1], T, inverse, slices)
         else:
             raise AssertionError(f"unknown gate kind: {kind}")
+    if cx_ctrl is not None:
+        pic = _flush_cx_fan(pic, cx_ctrl, cx_targets)
     if ladder:
         pic = _flush_ladder(pic, ladder_ax, ladder, inverse, slices)
     return pic if diagonal is None else pic * diagonal

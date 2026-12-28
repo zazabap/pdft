@@ -170,6 +170,11 @@ class DCT4Basis(CircuitBasis):
     ``Delta`` signs do not move there (a real gradient has no component along
     the phase manifold at ``+-1``). Complex images make the tensors complex,
     and a trained ``DCT4Basis`` is then unitary, not real.
+    ``parametrization`` selects ``"o4"`` (default, dense ``U4`` twiddles and
+    CNOTs), ``"controlled"`` (``CRY`` twiddles + dense ``U4`` CNOTs), or
+    ``"fixed_fan"`` (``CRY`` twiddles + fixed parameter-free ``CX`` mirror fans
+    fused into conditional axis flips).
+
     ``fan_merged=True`` merges consecutive inter-level CNOT fans via
     ``P_{k+1} P_k = CNOT(Q(k) -> Q(k+1)) P_{k+1}``, cutting
     ``(w - 1)(w - 2) / 2`` interior CNOT gates per ``w``-qubit register while

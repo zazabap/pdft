@@ -46,6 +46,10 @@ BASES: dict[str, Callable[[], object]] = {
     "dct4_ctl_fan_merged_3x2": lambda: pdft.DCT4Basis(
         m=3, n=2, parametrization="controlled", fan_merged=True
     ),
+    "dct4_fixed_fan_3x2": lambda: pdft.DCT4Basis(m=3, n=2, parametrization="fixed_fan"),
+    "dct4_fixed_fan_merged_3x2": lambda: pdft.DCT4Basis(
+        m=3, n=2, parametrization="fixed_fan", fan_merged=True
+    ),
     "rich_3x2": lambda: pdft.RichBasis(m=3, n=2),
     "real_rich_2x2": lambda: pdft.RealRichBasis(m=2, n=2),
     "blocked_qft_2x2_in_3x3": lambda: pdft.BlockedBasis(pdft.QFTBasis(m=2, n=2), 1, 1),

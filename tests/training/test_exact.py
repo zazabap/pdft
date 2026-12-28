@@ -86,7 +86,8 @@ def test_block_correlation_is_the_transforms_inner_product(case: str, precision:
         wide = block_correlation(basis, steps, images, [c.astype(jnp.complex128) for c in codes])
         assert bool(jnp.array_equal(m, wide)) == (precision == "double")  # summed in double only
         code = _block_code(program, qubits, steps)
-        u = _block_unitary(code, [basis.tensors[program.slot[i]] for i in steps], dtype)
+        block = [basis.tensors[program.slot[i]] for i in steps if program.slot[i] is not None]
+        u = _block_unitary(code, block, dtype)
         assert float(jnp.real(jnp.sum(jnp.conj(m) * u))) == pytest.approx(whole, rel=rel)
     assert _codes(basis, images[0], [3], dtype)[0].dtype == dtype
 
@@ -108,10 +109,10 @@ def test_a_pass_gives_every_gate_its_environment(case: str, dtype, rel: float) -
     program = basis.program
     for qubits, steps in separable_blocks(program):
         code = _block_code(program, qubits, steps)
-        block = [basis.tensors[program.slot[i]] for i in steps]
+        block = [basis.tensors[program.slot[i]] for i in steps if program.slot[i] is not None]
         block = [t * (1 + 1e-3 * jnp.asarray(complex_normal(rng, t.shape))) for t in block]
         m = jnp.asarray(complex_normal(rng, (2 ** len(qubits),) * 2), dtype)
-        trainable = [j for j in range(len(steps)) if j % 3 != 1]
+        trainable = [j for j in range(len(block)) if j % 3 != 1]
         now, visited = list(block), []
 
         def update(j, tensor, environment):
@@ -120,7 +121,7 @@ def test_a_pass_gives_every_gate_its_environment(case: str, dtype, rel: float) -
             atol = rel * float(jnp.linalg.norm(m))
             np.testing.assert_allclose(environment, expected, rtol=0, atol=atol)
             visited.append(j)
-            phase = program.steps[steps[j]][0] == "CP"
+            phase = code.program.sorted_steps[j][0] == "CP"
             now[j] = _best(tensor, environment, phase=phase, real=False, eps=EPS)
             return now[j]
 
